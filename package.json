@@ -40,7 +40,8 @@
     "lint": "biome check --write .",
     "lint:ci": "npm run check-types && biome check .",
     "check-types": "tsc",
-    "prepare": "husky || true"
+    "prepare": "husky || true",
+    "test:dist": "node -e \"require('./dist/index.js')\""
   },
   "dependencies": {
     "@aws-sdk/client-cloudformation": "^3.1197.0",
