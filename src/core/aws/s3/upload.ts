@@ -18,6 +18,7 @@ import {
   type ErrorLogger,
   type ExcludeMatcher,
   getLocalFiles,
+  MAX_COPY_SIZE,
   MAX_OBJECT_SIZE,
   MAX_PARTS_PER_UPLOAD,
   type Plugin,
@@ -30,7 +31,7 @@ import {
   toS3Path,
   type UploadDirOptions,
 } from '@shared';
-import { applyObjectOptions, findCopyProblem } from './copy';
+import { applyObjectOptions, isArchived, warnArchived } from './copy';
 import { deleteObjectsByKeys } from './delete';
 import { listAllObjects } from './list';
 import {
@@ -173,6 +174,7 @@ export async function uploadDirectory(
   });
 
   const unreadableKeys: string[] = [];
+  const archivedKeys: string[] = [];
 
   // Undefined when the object has to be uploaded again
   async function readUnchangedObject(
@@ -196,6 +198,34 @@ export async function uploadDirectory(
       unreadableKeys.push(key);
       return undefined;
     }
+  }
+
+  // Returns false when the file has to be uploaded again
+  async function updateOptions(
+    { s3Key, objectOptions }: FileProcessEntry,
+    stored: HeadObjectCommandOutput,
+    localMD5: string,
+  ): Promise<boolean> {
+    const storedHash = stored.Metadata?.[S3_CONFIG_HASH_METADATA_KEY];
+    if (storedHash === objectOptions.configHash) return true;
+
+    // A new upload would delete the tags of the object
+    if (isArchived(stored)) {
+      archivedKeys.push(s3Key);
+      return true;
+    }
+    if ((stored.ContentLength ?? 0) > MAX_COPY_SIZE) return false;
+
+    await applyObjectOptions({
+      s3Client,
+      bucket,
+      key: s3Key,
+      options: objectOptions,
+      etag: stored.ETag,
+      contentMD5: localMD5,
+      storageClass: stored.StorageClass,
+    });
+    return true;
   }
 
   // Upload files with multipart support via @aws-sdk/lib-storage
@@ -238,21 +268,7 @@ export async function uploadDirectory(
       }
 
       const stored = await readUnchangedObject(entry.s3Key, localMD5);
-      const isUpToDate =
-        stored?.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] ===
-        entry.objectOptions.configHash;
-      if (stored && (isUpToDate || !findCopyProblem(stored))) {
-        if (!isUpToDate) {
-          await applyObjectOptions({
-            s3Client,
-            bucket,
-            key: entry.s3Key,
-            options: entry.objectOptions,
-            etag: stored.ETag,
-            contentMD5: localMD5,
-            storageClass: stored.StorageClass,
-          });
-        }
+      if (stored && (await updateOptions(entry, stored, localMD5))) {
         completedOperations++;
         tracker.update(completedOperations, totalOperations);
         return;
@@ -286,6 +302,7 @@ export async function uploadDirectory(
     }
   });
 
+  warnArchived(archivedKeys, bucket, log);
   if (unreadableKeys.length > 0) {
     log?.warning(
       `Uploaded ${unreadableKeys.length} files to ${bucket} again, because their metadata could not be read. Check the s3:GetObject permission: ${summarize(unreadableKeys)}`,

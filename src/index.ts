@@ -106,6 +106,16 @@ class ServerlessS3Ferry implements Plugin {
       customHooks.map((hook) => [hook, () => this.core.performFullSync()]),
     );
 
+    // `sls s3ferry` runs both events, and the sync already updates the metadata
+    let hasSynced = false;
+    const runSync = async () => {
+      await this.core.sync(true);
+      hasSynced = true;
+    };
+    const runMetadata = async () => {
+      if (!hasSynced) await this.core.syncMetadata(true);
+    };
+
     this.hooks = {
       'after:deploy:deploy': async () => {
         if (isSyncDisabled()) return;
@@ -129,21 +139,13 @@ class ServerlessS3Ferry implements Plugin {
         if (isSyncDisabled()) return;
         await this.core.clear();
       },
-      's3ferry:sync': async () => {
-        await this.core.sync(true);
-      },
-      's3ferry:metadata': async () => {
-        await this.core.syncMetadata(true);
-      },
+      's3ferry:sync': runSync,
+      's3ferry:metadata': runMetadata,
       's3ferry:tags': async () => {
         await this.core.syncBucketTags(true);
       },
-      's3ferry:bucket:sync': async () => {
-        await this.core.sync(true);
-      },
-      's3ferry:bucket:metadata': async () => {
-        await this.core.syncMetadata(true);
-      },
+      's3ferry:bucket:sync': runSync,
+      's3ferry:bucket:metadata': runMetadata,
       's3ferry:bucket:tags': async () => {
         await this.core.syncBucketTags(true);
       },

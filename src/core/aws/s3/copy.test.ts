@@ -2,7 +2,30 @@ import { CopyObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createTestS3Client, TEST_BUCKET } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { applyObjectOptions } from './copy';
+import { applyObjectOptions, isArchived } from './copy';
+
+describe('isArchived', () => {
+  it.each([
+    { StorageClass: 'GLACIER' },
+    { StorageClass: 'DEEP_ARCHIVE' },
+    { StorageClass: 'GLACIER', Restore: 'ongoing-request="true"' },
+    { StorageClass: 'INTELLIGENT_TIERING', ArchiveStatus: 'ARCHIVE_ACCESS' },
+  ] as const)('is true for %j', (head) => {
+    expect(isArchived(head)).toBe(true);
+  });
+
+  it.each([
+    {},
+    { StorageClass: 'GLACIER_IR' },
+    { StorageClass: 'INTELLIGENT_TIERING' },
+    {
+      StorageClass: 'GLACIER',
+      Restore: 'ongoing-request="false", expiry-date="Fri, 1 Jan 2027"',
+    },
+  ] as const)('is false for %j', (head) => {
+    expect(isArchived(head)).toBe(false);
+  });
+});
 
 describe('applyObjectOptions', () => {
   const s3Mock = mockClient(S3Client);

@@ -1015,22 +1015,32 @@ describe('uploadDirectory', () => {
       );
     });
 
-    it.each([
-      { ContentLength: 5 * 1024 ** 3 + 1 },
-      { StorageClass: 'GLACIER' },
-      { StorageClass: 'DEEP_ARCHIVE' },
-      { StorageClass: 'INTELLIGENT_TIERING', ArchiveStatus: 'ARCHIVE_ACCESS' },
-    ] as const)('uploads what S3 does not copy: %j', async (head) => {
+    it('uploads files that are too large to copy', async () => {
       setRemote();
-      s3Mock.on(HeadObjectCommand).resolves(head);
+      s3Mock.on(HeadObjectCommand).resolves({
+        ContentLength: 5 * 1024 ** 3 + 1,
+        StorageClass: 'STANDARD_IA',
+      });
 
       await sync({ params: NO_CACHE });
 
       expect(copies()).toEqual([]);
       expect(puts()).toHaveLength(1);
-      // Stays in the storage class where a lifecycle rule put it
-      expect(puts()[0]?.StorageClass).toBe(
-        'StorageClass' in head ? head.StorageClass : undefined,
+      expect(puts()[0]?.StorageClass).toBe('STANDARD_IA');
+    });
+
+    // A new upload would delete their tags
+    it('leaves archived files alone and warns about them', async () => {
+      setRemote();
+      s3Mock.on(HeadObjectCommand).resolves({ StorageClass: 'GLACIER' });
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({ params: NO_CACHE, log });
+
+      expect(copies()).toEqual([]);
+      expect(puts()).toEqual([]);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/archived.*a\.html/),
       );
     });
 

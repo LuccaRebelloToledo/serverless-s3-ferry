@@ -796,6 +796,29 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
+  describe('sls s3ferry, which runs the sync and metadata events', () => {
+    it.each(['s3ferry', 's3ferry:bucket'])(
+      'does not check the metadata again after %s:sync',
+      async (command) => {
+        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+        const plugin = new ServerlessS3Ferry(
+          mockServerless([{ bucketName: TEST_BUCKET, localDir: '.' }], tmpDir),
+          {} as S3FerryOptions,
+          mockLogging(),
+        );
+
+        await plugin.hooks[`${command}:sync`]();
+        s3Mock.resetHistory();
+        await plugin.hooks[`${command}:metadata`]();
+        expect(s3Mock.calls()).toHaveLength(0);
+
+        // Direct calls always run
+        await plugin.syncMetadata();
+        expect(s3Mock.calls()).not.toHaveLength(0);
+      },
+    );
+  });
+
   describe('hook: s3ferry:tags logs success', () => {
     it('logs success when invoked as command', async () => {
       s3Mock.on(GetBucketTaggingCommand).resolves({ TagSet: [] });

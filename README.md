@@ -169,6 +169,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 - `s3:PutObject` (also covers multipart upload operations: create, upload part, complete)
 - `s3:GetObject` (to check and update the options of files that did not change)
 - `s3:PutObjectAcl` (if `acl` or `ACL` is used)
+- `s3:GetObjectTagging` and `s3:PutObjectTagging` (if the files have tags)
 - `s3:ListBucket`
 - `s3:DeleteObject` (if `deleteRemoved` is true)
 - `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
@@ -377,7 +378,7 @@ params:
 
 The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` or `StorageClass` keeps what the objects already have.
 
-Only files in `localDir` are updated. With `deleteRemoved: false`, older files in the bucket keep their options, including a public ACL. Archived files and files larger than 5 GiB can't be copied, so sync uploads them again.
+Only files in `localDir` are updated. With `deleteRemoved: false`, older files in the bucket keep their options, including a public ACL. S3 can't copy archived files, so they keep their options until you restore them, and the plugin warns about them. Files larger than 5 GiB are uploaded again, which removes tags that are not in `Tagging`.
 
 ### ACLs
 

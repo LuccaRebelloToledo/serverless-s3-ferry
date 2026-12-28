@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { createTestS3Client, mockProgress, TEST_BUCKET } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncDirectoryMetadata } from './metadata';
 
 describe('syncDirectoryMetadata', () => {
@@ -154,12 +154,20 @@ describe('syncDirectoryMetadata', () => {
     expect(copies()).toEqual([]);
   });
 
-  it('explains when a file is archived', async () => {
-    write('backup.zip');
-    setRemote({ 'backup.zip': { StorageClass: 'DEEP_ARCHIVE' } });
+  it('leaves archived files alone and updates the others', async () => {
+    write('backup.zip', 'index.html');
+    setRemote({
+      'backup.zip': { StorageClass: 'DEEP_ARCHIVE' },
+      'index.html': {},
+    });
+    const log = { error: vi.fn(), warning: vi.fn() };
 
-    await expect(sync()).rejects.toThrow(/backup\.zip.*archived/);
-    expect(copies()).toEqual([]);
+    await sync({ log });
+
+    expect(copiedKeys()).toEqual(['index.html']);
+    expect(log.warning).toHaveBeenCalledWith(
+      expect.stringMatching(/archived.*backup\.zip/),
+    );
   });
 
   it('explains when a file cannot be read', async () => {

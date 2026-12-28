@@ -9,6 +9,7 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   type ErrorLogger,
   getLocalFiles,
+  MAX_COPY_SIZE,
   type ParamMatcher,
   type Plugin,
   runLimited,
@@ -17,7 +18,7 @@ import {
   S3OperationError,
   toS3Path,
 } from '@shared';
-import { applyObjectOptions, findCopyProblem } from './copy';
+import { applyObjectOptions, isArchived, warnArchived } from './copy';
 import { listAllObjects } from './list';
 import { createObjectOptionsResolver } from './object-options';
 
@@ -59,6 +60,7 @@ export async function syncDirectoryMetadata(
       `${localDir}: sync bucket metadata to ${bucket}/${prefix} (${percent}%)`,
   });
   let completedOperations = 0;
+  const archivedKeys: string[] = [];
 
   await runLimited(
     filesToSync,
@@ -74,14 +76,15 @@ export async function syncDirectoryMetadata(
           );
         });
 
-      if (
-        head.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] !==
-        objectOptions.configHash
-      ) {
-        const problem = findCopyProblem(head);
-        if (problem) {
+      const isUpToDate =
+        head.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] ===
+        objectOptions.configHash;
+      if (!isUpToDate && isArchived(head)) {
+        archivedKeys.push(key);
+      } else if (!isUpToDate) {
+        if ((head.ContentLength ?? 0) > MAX_COPY_SIZE) {
           throw new S3OperationError(
-            `Cannot update the metadata of ${bucket}/${key}, because it is ${problem} and S3 can't copy it. Run a full sync to upload it again`,
+            `Cannot update the metadata of ${bucket}/${key}, because S3 can't copy files larger than 5 GiB. Run a full sync to upload it again`,
             bucket,
           );
         }
@@ -101,4 +104,5 @@ export async function syncDirectoryMetadata(
       tracker.update(completedOperations, filesToSync.length);
     },
   );
+  warnArchived(archivedKeys, bucket, log);
 }

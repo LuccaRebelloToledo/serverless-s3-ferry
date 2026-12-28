@@ -5,11 +5,12 @@ import {
   type StorageClass,
 } from '@aws-sdk/client-s3';
 import {
+  type ErrorLogger,
   encodeSpecialCharacters,
-  MAX_COPY_SIZE,
   S3_ARCHIVE_STORAGE_CLASSES,
   S3_DIRECTIVE_REPLACE,
   S3OperationError,
+  summarize,
 } from '@shared';
 import { buildMetadata, type ObjectOptions } from './object-options';
 
@@ -24,21 +25,29 @@ interface ApplyObjectOptionsOptions {
   storageClass?: StorageClass;
 }
 
-/** Tells why S3 refuses to copy an object, or undefined when it can */
-export function findCopyProblem(
+/** S3 only copies an archived object after it is restored */
+export function isArchived(
   head: Pick<
     HeadObjectCommandOutput,
-    'ArchiveStatus' | 'ContentLength' | 'StorageClass'
+    'ArchiveStatus' | 'Restore' | 'StorageClass'
   >,
-): string | undefined {
-  if ((head.ContentLength ?? 0) > MAX_COPY_SIZE) return 'larger than 5 GiB';
-  if (
-    head.ArchiveStatus ||
-    S3_ARCHIVE_STORAGE_CLASSES.includes(head.StorageClass ?? '')
-  ) {
-    return 'archived';
-  }
-  return undefined;
+): boolean {
+  if (head.ArchiveStatus) return true;
+  return (
+    S3_ARCHIVE_STORAGE_CLASSES.includes(head.StorageClass ?? '') &&
+    !head.Restore?.includes('ongoing-request="false"')
+  );
+}
+
+export function warnArchived(
+  keys: string[],
+  bucket: string,
+  log?: ErrorLogger,
+): void {
+  if (keys.length === 0) return;
+  log?.warning(
+    `Kept the old options of ${keys.length} archived files in ${bucket}. Restore them and sync again to update them: ${summarize(keys)}`,
+  );
 }
 
 /**

@@ -129,26 +129,6 @@ describe('S3FerryCore', () => {
     ).toBe('max-age=60');
   });
 
-  // `sls s3ferry` runs both events
-  it('does not check the metadata again after a sync', async () => {
-    fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'content');
-    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-    const { log, progress } = mockLogging();
-    const core = new S3FerryCore({
-      provider: mockProvider() as unknown as AwsProviderExtended,
-      rawConfig: [{ bucketName: TEST_BUCKET, localDir: '.' }],
-      servicePath: tmpDir,
-      log,
-      progress,
-    });
-    await core.sync(true);
-    s3Mock.resetHistory();
-
-    await core.syncMetadata(true);
-
-    expect(s3Mock.calls()).toHaveLength(0);
-  });
-
   it('uses the stage of Serverless when --stage is not given', async () => {
     fs.writeFileSync(path.join(tmpDir, 'dev.txt'), 'content');
     fs.writeFileSync(path.join(tmpDir, 'prod.txt'), 'content');
