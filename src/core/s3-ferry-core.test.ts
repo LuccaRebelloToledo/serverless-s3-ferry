@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CopyObjectCommand,
+  DeleteObjectsCommand,
   GetBucketLifecycleConfigurationCommand,
   GetBucketTaggingCommand,
   ListObjectsV2Command,
@@ -9,7 +11,12 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import type { AwsProviderExtended, Plugin, RawBucketConfig } from '@shared';
+import {
+  type AwsProviderExtended,
+  ConfigValidationError,
+  type Plugin,
+  type RawBucketConfig,
+} from '@shared';
 import {
   mockAwsIam,
   mockProgress,
@@ -116,5 +123,99 @@ describe('S3FerryCore', () => {
     expect(logging.log.error).toHaveBeenCalledWith(
       'serverless-s3-ferry requires at least one configuration entry in custom.s3Ferry',
     );
+  });
+
+  describe('local files used for deletion', () => {
+    function createCore(rawConfig: RawBucketConfig[]) {
+      const logging = mockLogging();
+      return new S3FerryCore({
+        provider: mockProvider() as unknown as AwsProviderExtended,
+        rawConfig,
+        servicePath: tmpDir,
+        log: logging.log,
+        progress: logging.progress,
+      });
+    }
+
+    const uploadedKeys = (bucket = TEST_BUCKET) =>
+      s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input)
+        .filter((input) => input.Bucket === bucket)
+        .map((input) => input.Key);
+
+    const deletedKeys = () =>
+      s3Mock
+        .commandCalls(DeleteObjectsCommand)
+        .flatMap((call) => call.args[0].input.Delete?.Objects ?? [])
+        .map((object) => object.Key);
+
+    beforeEach(() => {
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: [
+          { Key: 'index.html', ETag: '"old"' },
+          { Key: 'removed.js', ETag: '"old"' },
+        ],
+      });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+    });
+
+    it('lists local files after preCommand creates them', async () => {
+      const core = createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: `mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/index.html"`,
+        },
+      ]);
+
+      await core.sync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+      expect(deletedKeys()).toEqual(['removed.js']);
+    });
+
+    it('lists again when preCommand changes a directory another entry already listed', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'dist'));
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'index.html'), 'content');
+      const core = createCore([
+        { bucketName: 'first-bucket', localDir: 'dist' },
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: `echo new > "${tmpDir}/dist/added.js"`,
+        },
+      ]);
+
+      await core.performFullSync();
+
+      expect(uploadedKeys().sort()).toEqual(['added.js', 'index.html']);
+    });
+
+    it('rejects without uploading or deleting when localDir does not exist', async () => {
+      const core = createCore([{ bucketName: TEST_BUCKET, localDir: 'typo' }]);
+
+      await expect(core.sync()).rejects.toThrow(ConfigValidationError);
+
+      expect(uploadedKeys()).toEqual([]);
+      expect(deletedKeys()).toEqual([]);
+    });
+
+    it('ignores a disabled entry whose localDir does not exist', async () => {
+      const core = createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'not-built',
+          enabled: false,
+          params: [{ '*.html': { CacheControl: 'no-cache' } }],
+        },
+      ]);
+
+      await expect(core.performFullSync()).resolves.toBeUndefined();
+
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+      expect(deletedKeys()).toEqual([]);
+    });
   });
 });

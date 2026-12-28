@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ConfigValidationError } from '@shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLocalFiles } from './files';
 
@@ -41,13 +42,17 @@ describe('getLocalFiles', () => {
     );
   });
 
-  it('returns empty array for non-existent directory', () => {
-    const log = { error: vi.fn(), warning: vi.fn() };
-    const files = getLocalFiles({ dir: '/nonexistent/path', log });
-    expect(files).toEqual([]);
-    expect(log.error).toHaveBeenCalledWith(
-      expect.stringContaining('/nonexistent/path'),
+  it('throws when the directory does not exist', () => {
+    expect(() => getLocalFiles({ dir: '/nonexistent/path' })).toThrow(
+      "localDir '/nonexistent/path' does not exist or is not a readable directory",
     );
+  });
+
+  it('throws when the path is a file', () => {
+    const file = path.join(tmpDir, 'file.txt');
+    fs.writeFileSync(file, 'content');
+
+    expect(() => getLocalFiles({ dir: file })).toThrow(ConfigValidationError);
   });
 
   it('skips files without read permission and logs error', () => {

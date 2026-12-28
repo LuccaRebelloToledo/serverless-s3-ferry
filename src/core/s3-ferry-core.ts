@@ -104,10 +104,6 @@ export class S3FerryCore {
         if (!config.enabled) return;
 
         const localDir = path.join(this.servicePath, config.localDir);
-        const localFiles = this.getCachedLocalFiles({
-          localDir,
-          cache: localFilesCache,
-        });
 
         const bucketProgress = this.progress.create({
           message: `${localDir}: sync with bucket ${bucketName} (0%)`,
@@ -120,7 +116,16 @@ export class S3FerryCore {
               stdio: 'inherit',
               timeout: PRE_COMMAND_TIMEOUT,
             });
+            // The command may have changed any directory listed so far
+            localFilesCache?.clear();
           }
+
+          // List only after preCommand: files missing from this list are
+          // deleted from the bucket when deleteRemoved is enabled
+          const localFiles = this.getCachedLocalFiles({
+            localDir,
+            cache: localFilesCache,
+          });
 
           // Apply lifecycle rule before upload so incomplete multipart uploads
           // are cleaned up even if the upload fails partway through
@@ -203,7 +208,7 @@ export class S3FerryCore {
       invokedAsCommand,
       successMessage: 'Synced bucket metadata',
       process: async ({ config, bucketName }) => {
-        if (config.params.length === 0) return;
+        if (!config.enabled || config.params.length === 0) return;
 
         const localDir = path.join(this.servicePath, config.localDir);
         const localFiles = this.getCachedLocalFiles({
