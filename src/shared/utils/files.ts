@@ -14,6 +14,15 @@ export function getLocalFiles(options: GetLocalFilesOptions): string[] {
   return files;
 }
 
+export function isReadableDirectory(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.X_OK);
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 interface CollectFilesOptions {
   dir: string;
   files: string[];

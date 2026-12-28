@@ -22,6 +22,7 @@ import {
   getEndpoint,
   getLocalFiles,
   IS_OFFLINE_ENV,
+  isReadableDirectory,
   type Plugin,
   PRE_COMMAND_TIMEOUT,
   parseBucketConfig,
@@ -91,9 +92,16 @@ export class S3FerryCore {
   async sync(
     invokedAsCommand?: boolean,
     preResolved?: ResolvedBucket[],
-    localFilesCache?: Map<string, string[]>,
+    localFilesCache = new Map<string, string[]>(),
   ): Promise<void> {
+    // Local directories that can't tell which remote files were removed
+    let keepRemoteDirs = new Set<string>();
+
     return this.forEachBucket({
+      prepare: (buckets) => {
+        keepRemoteDirs = this.findAmbiguousDirs(buckets);
+        this.prepareLocalFiles(buckets, localFilesCache, keepRemoteDirs);
+      },
       taskMessage: this.bucket
         ? `Syncing directory attached to S3 bucket ${this.bucket}`
         : 'Syncing directories to S3 buckets',
@@ -103,24 +111,17 @@ export class S3FerryCore {
       process: async ({ config, bucketName }) => {
         if (!config.enabled) return;
 
-        const localDir = path.join(this.servicePath, config.localDir);
-        const localFiles = this.getCachedLocalFiles({
-          localDir,
-          cache: localFilesCache,
-        });
+        const localDir = this.getLocalDir(config);
 
         const bucketProgress = this.progress.create({
           message: `${localDir}: sync with bucket ${bucketName} (0%)`,
         });
 
         try {
-          if (config.preCommand) {
-            bucketProgress.update(`${localDir}: running pre-command...`);
-            child_process.execSync(config.preCommand, {
-              stdio: 'inherit',
-              timeout: PRE_COMMAND_TIMEOUT,
-            });
-          }
+          const localFiles = this.getCachedLocalFiles({
+            localDir,
+            cache: localFilesCache,
+          });
 
           // Apply lifecycle rule before upload so incomplete multipart uploads
           // are cleaned up even if the upload fails partway through
@@ -145,7 +146,8 @@ export class S3FerryCore {
             bucket: bucketName,
             prefix: config.bucketPrefix,
             acl: config.acl,
-            deleteRemoved: config.deleteRemoved,
+            deleteRemoved:
+              config.deleteRemoved && !keepRemoteDirs.has(localDir),
             defaultContentType: config.defaultContentType,
             params: paramMatchers,
             maxConcurrency: DEFAULT_MAX_CONCURRENCY,
@@ -203,9 +205,9 @@ export class S3FerryCore {
       invokedAsCommand,
       successMessage: 'Synced bucket metadata',
       process: async ({ config, bucketName }) => {
-        if (config.params.length === 0) return;
+        if (!config.enabled || config.params.length === 0) return;
 
-        const localDir = path.join(this.servicePath, config.localDir);
+        const localDir = this.getLocalDir(config);
         const localFiles = this.getCachedLocalFiles({
           localDir,
           cache: localFilesCache,
@@ -272,7 +274,80 @@ export class S3FerryCore {
     });
   }
 
+  // When different preCommands build the same localDir, only the last build is
+  // left. Deleting what it lacks would remove the files of the other builds.
+  private findAmbiguousDirs(buckets: ResolvedBucket[]): Set<string> {
+    const commandByDir = new Map<string, string>();
+    const ambiguousDirs = new Set<string>();
+
+    for (const { config } of buckets) {
+      if (!config.enabled || !config.preCommand) continue;
+
+      const localDir = this.getLocalDir(config);
+      const command = commandByDir.get(localDir) ?? config.preCommand;
+      commandByDir.set(localDir, command);
+      if (command !== config.preCommand) ambiguousDirs.add(localDir);
+    }
+
+    for (const localDir of ambiguousDirs) {
+      this.log.warning(
+        `Different preCommands build ${localDir}, so every bucket gets the last build. No remote files will be deleted. Use a different localDir for each build`,
+      );
+    }
+    return ambiguousDirs;
+  }
+
+  private getLocalDir(config: BucketSyncConfig): string {
+    return path.resolve(path.join(this.servicePath, config.localDir));
+  }
+
+  // Runs before any S3 call. Remote objects missing from these lists are deleted
+  // when deleteRemoved is enabled, so every preCommand must finish first and a
+  // missing directory must not count as an empty one.
+  private prepareLocalFiles(
+    buckets: ResolvedBucket[],
+    cache: Map<string, string[]>,
+    keepRemoteDirs: Set<string>,
+  ): void {
+    const entries = buckets
+      .filter(({ config }) => config.enabled)
+      .map(({ config }) => ({
+        config,
+        localDir: this.getLocalDir(config),
+      }));
+
+    for (const { config, localDir } of entries) {
+      if (!config.preCommand) continue;
+
+      const commandProgress = this.progress.create({
+        message: `${localDir}: running pre-command...`,
+      });
+      try {
+        child_process.execSync(config.preCommand, {
+          stdio: 'inherit',
+          timeout: PRE_COMMAND_TIMEOUT,
+        });
+      } finally {
+        commandProgress.remove();
+      }
+    }
+
+    for (const { config, localDir } of entries) {
+      if (config.deleteRemoved && !isReadableDirectory(localDir)) {
+        // `sls offline start` must keep working before the first build
+        if (!this.isOffline()) {
+          throw new ConfigValidationError(
+            `Invalid custom.s3Ferry: localDir '${localDir}' does not exist or is not a readable directory`,
+          );
+        }
+        keepRemoteDirs.add(localDir);
+      }
+      this.getCachedLocalFiles({ localDir, cache });
+    }
+  }
+
   private async forEachBucket(options: {
+    prepare?: (buckets: ResolvedBucket[]) => void;
     taskMessage: string;
     nullMessage?: string;
     nullLog?: (message: string) => void;
@@ -282,6 +357,7 @@ export class S3FerryCore {
     successMessage: string;
   }): Promise<void> {
     const {
+      prepare,
       taskMessage,
       nullMessage = 'serverless-s3-ferry requires at least one configuration entry in custom.s3Ferry',
       nullLog = (msg: string) => this.log.error(msg),
@@ -304,6 +380,7 @@ export class S3FerryCore {
     const taskProgress = this.progress.create({ message: taskMessage });
 
     try {
+      prepare?.(filteredBuckets);
       await Promise.all(filteredBuckets.map(process));
 
       if (invokedAsCommand) {
