@@ -7,6 +7,7 @@ import {
   DeleteObjectsCommand,
   GetBucketLifecycleConfigurationCommand,
   GetBucketTaggingCommand,
+  GetBucketVersioningCommand,
   ListObjectsV2Command,
   PutBucketLifecycleConfigurationCommand,
   PutObjectCommand,
@@ -732,6 +733,231 @@ describe('S3FerryCore', () => {
 
       expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
       expect(deletedKeys()).toEqual([]);
+    });
+  });
+
+  describe('several entries', () => {
+    const DOCS = {
+      bucketName: TEST_BUCKET,
+      localDir: 'docs',
+      bucketPrefix: 'docs',
+    };
+    const SITE = { bucketName: TEST_BUCKET, localDir: 'site' };
+
+    function setup(rawConfig: RawBucketConfig[], bucket?: string) {
+      const logging = mockLogging();
+      const core = new S3FerryCore({
+        provider: mockProvider() as unknown as AwsProviderExtended,
+        rawConfig,
+        servicePath: tmpDir,
+        log: logging.log,
+        progress: logging.progress,
+        bucket,
+      });
+      return { core, log: logging.log };
+    }
+
+    function write(file: string) {
+      const fullPath = path.join(tmpDir, file);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, file);
+    }
+
+    function setRemote(...keys: string[]) {
+      s3Mock.on(ListObjectsV2Command).callsFake(({ Prefix = '' }) => ({
+        Contents: keys
+          .filter((Key) => Key.startsWith(Prefix))
+          .map((Key) => ({ Key, ETag: '"old"' })),
+      }));
+    }
+
+    const uploaded = () =>
+      s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input.Key)
+        .sort();
+    const deleted = () =>
+      s3Mock
+        .commandCalls(DeleteObjectsCommand)
+        .flatMap((call) => call.args[0].input.Delete?.Objects ?? [])
+        .map(({ Key }) => Key)
+        .sort();
+
+    beforeEach(() => {
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      write('site/index.html');
+      write('docs/guide.html');
+    });
+
+    it('lets each entry delete only in its own folder', async () => {
+      setRemote(
+        'old.js',
+        'docs/guide.html',
+        'docs/old.html',
+        'docs-old/a.html',
+      );
+
+      await setup([SITE, DOCS]).core.sync();
+
+      expect(uploaded()).toEqual(['docs/guide.html', 'index.html']);
+      expect(deleted()).toEqual(['docs-old/a.html', 'docs/old.html', 'old.js']);
+    });
+
+    it('does not upload or update files in the folder of another entry', async () => {
+      write('site/docs/stale.html');
+      setRemote();
+      const params = [{ '**/*.html': { CacheControl: 'no-cache' } }];
+      const { core, log } = setup([{ ...SITE, params }, DOCS]);
+
+      await core.performFullSync();
+
+      expect(uploaded()).toEqual(['docs/guide.html', 'index.html']);
+      expect(
+        s3Mock.commandCalls(CopyObjectCommand).map((c) => c.args[0].input.Key),
+      ).toEqual(['index.html']);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/belong to another entry.*docs\/stale\.html/),
+      );
+    });
+
+    it('keeps the folder of a disabled entry, but can publish in it', async () => {
+      write('site/docs/new.html');
+      setRemote('old.js', 'docs/guide.html');
+
+      await setup([SITE, { ...DOCS, enabled: false }]).core.sync();
+
+      expect(uploaded()).toEqual(['docs/new.html', 'index.html']);
+      expect(deleted()).toEqual(['old.js']);
+    });
+
+    it('ignores a disabled entry whose folder is not valid or not known', async () => {
+      setRemote('old.js');
+
+      await setup([
+        SITE,
+        { ...DOCS, enabled: false, bucketPrefix: '//' },
+        { bucketNameKey: 'Docs', localDir: 'docs', enabled: false },
+      ]).core.sync();
+
+      expect(deleted()).toEqual(['old.js']);
+    });
+
+    it('rejects entries that delete in the same folder', async () => {
+      setRemote();
+      const other = { ...SITE, localDir: 'docs' };
+
+      await expect(setup([SITE, other]).core.sync()).rejects.toThrow(
+        `two entries publish to '${TEST_BUCKET}/'`,
+      );
+      expect(uploaded()).toEqual([]);
+
+      await setup([
+        { ...SITE, deleteRemoved: false },
+        { ...other, deleteRemoved: false },
+      ]).core.sync();
+      expect(uploaded()).toEqual(['guide.html', 'index.html']);
+    });
+
+    it('keeps entries with deleteRemoved false on sls remove and warns', async () => {
+      setRemote('index.html', 'docs/guide.html');
+      const { core, log } = setup([SITE, { ...DOCS, deleteRemoved: false }]);
+
+      await core.clear();
+
+      expect(deleted()).toEqual(['index.html']);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(
+          new RegExp(`Kept the files in ${TEST_BUCKET}/docs/.*CloudFormation`),
+        ),
+      );
+    });
+
+    it('keeps and warns about the folder of a disabled entry on sls remove', async () => {
+      setRemote('index.html', 'docs/guide.html');
+      const { core, log } = setup([SITE, { ...DOCS, enabled: false }]);
+
+      await core.clear();
+
+      expect(deleted()).toEqual(['index.html']);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringContaining(`Kept the files in ${TEST_BUCKET}/docs/`),
+      );
+    });
+
+    it('warns on sls remove when old versions stay in the bucket', async () => {
+      setRemote('index.html');
+      s3Mock.on(GetBucketVersioningCommand).resolves({ Status: 'Suspended' });
+      const { core, log } = setup([SITE]);
+
+      await core.clear();
+
+      expect(deleted()).toEqual(['index.html']);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringContaining('old versions'),
+      );
+    });
+
+    it('warns once per bucket about old versions', async () => {
+      setRemote('index.html');
+      s3Mock.on(GetBucketVersioningCommand).resolves({ Status: 'Enabled' });
+      const { core, log } = setup([SITE, DOCS]);
+
+      await core.clear();
+
+      expect(log.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('removes the files when it may not read the versioning', async () => {
+      setRemote('index.html');
+      s3Mock.on(GetBucketVersioningCommand).rejects(new Error('AccessDenied'));
+      const { core, log } = setup([SITE]);
+
+      await core.clear();
+
+      expect(deleted()).toEqual(['index.html']);
+      expect(log.warning).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown --bucket and lists the known ones', async () => {
+      const { core } = setup([SITE, { ...SITE, bucketName: 'other' }], 'typo');
+
+      await expect(core.sync()).rejects.toThrow(
+        `bucket 'typo' is not in custom.s3Ferry. Use one of: ${TEST_BUCKET}, other`,
+      );
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+
+    it('finishes the other buckets when one fails', async () => {
+      setRemote();
+      s3Mock
+        .on(PutObjectCommand, { Bucket: 'broken' })
+        .rejects(new Error('AccessDenied'));
+
+      await expect(
+        setup([{ ...SITE, bucketName: 'broken' }, SITE]).core.sync(),
+      ).rejects.toThrow('AccessDenied');
+
+      expect(uploaded()).toEqual(['index.html', 'index.html']);
+    });
+
+    it('reports every bucket that failed', async () => {
+      setRemote();
+      s3Mock
+        .on(PutObjectCommand, { Bucket: 'first' })
+        .rejects(new Error('AccessDenied'));
+      s3Mock
+        .on(PutObjectCommand, { Bucket: 'second' })
+        .rejects(new Error('NoSuchBucket'));
+
+      await expect(
+        setup([
+          { ...SITE, bucketName: 'first' },
+          { ...SITE, bucketName: 'second' },
+        ]).core.sync(),
+      ).rejects.toThrow(
+        '2 entries failed:\n- first/: AccessDenied\n- second/: NoSuchBucket',
+      );
     });
   });
 });

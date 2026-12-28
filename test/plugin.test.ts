@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   CloudFormationClient,
   CreateStackCommand,
+  ListStacksCommand,
 } from '@aws-sdk/client-cloudformation';
 import {
   CreateBucketCommand,
@@ -17,7 +18,15 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 type Hook = () => Promise<void>;
 type PluginClass = new (
@@ -37,6 +46,11 @@ const s3 = new S3Client();
 
 describe('compiled plugin against a local S3 server', () => {
   let servicePath: string;
+
+  // moto loads CloudFormation on the first request, which takes seconds
+  beforeAll(async () => {
+    await new CloudFormationClient().send(new ListStacksCommand());
+  }, 30_000);
 
   beforeEach(async () => {
     const response = await fetch(
@@ -372,6 +386,31 @@ describe('compiled plugin against a local S3 server', () => {
     await deploy([{ bucketNameKey: 'SiteBucket', localDir: 'dist' }]);
 
     expect(await remoteKeys()).toEqual(['index.html']);
+  });
+
+  it('keeps entries of one bucket apart and respects deleteRemoved on removal', async () => {
+    write('site/index.html');
+    write('docs/guide.html');
+    await putRemote('old.js', 'docs/old.html');
+    const config = [
+      { bucketName: BUCKET, localDir: 'site' },
+      {
+        bucketName: BUCKET,
+        localDir: 'docs',
+        bucketPrefix: 'docs',
+        deleteRemoved: false,
+      },
+    ];
+
+    await deploy(config);
+    expect(await remoteKeys()).toEqual([
+      'docs/guide.html',
+      'docs/old.html',
+      'index.html',
+    ]);
+
+    await runHook('before:remove:remove', config);
+    expect(await remoteKeys()).toEqual(['docs/guide.html', 'docs/old.html']);
   });
 
   it('removes only the objects under the prefix on sls remove', async () => {

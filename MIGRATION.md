@@ -53,3 +53,19 @@ Copies that are already in the bucket stay there, and the plugin warns about the
 ## Symbolic links are followed
 
 Links inside `localDir` were skipped, and are now uploaded. A link that points outside `localDir` is an error until you add its folder to `allowedLinkTargets`.
+
+## Entries in the same bucket are kept apart
+
+An entry no longer deletes, updates or uploads files in the folder of another entry. With one entry in the root and another in `docs/`, the first one used to delete the files of the second. The folder of a disabled entry is not deleted either.
+
+Two entries with the same bucket and prefix are an error, unless both have `deleteRemoved: false`.
+
+## `sls remove` respects `deleteRemoved: false`
+
+It used to delete the files of every entry. If the bucket belongs to the stack, CloudFormation can't remove it while it has files, so empty it first or set `deleteRemoved: true`.
+
+## Errors that were hidden
+
+- Sync fails when S3 refuses to delete a file. Before, it reported success.
+- `--bucket` with a name that is not in the configuration fails. Before, it did nothing and reported success.
+- When an entry fails, the others finish first, and every failure is reported.

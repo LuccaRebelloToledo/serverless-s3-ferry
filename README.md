@@ -139,7 +139,7 @@ resources:
 | `exclude` | string[] | `[]` | Files to leave out, with the rules of `.gitignore`. See [Excluded files](#excluded-files) |
 | `allowedLinkTargets` | string[] | `[]` | Folders outside `localDir` that symbolic links may point to, relative to the service directory. See [Symbolic links](#symbolic-links) |
 | `bucketPrefix` | string | `''` | Folder in the bucket for uploaded files. `assets` and `assets/` are the same. Omit it to use the whole bucket |
-| `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir` |
+| `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir`. When `false`, `sls remove` keeps them too |
 | `acl` | string | `'private'` | S3 object ACL |
 | `defaultContentType` | string | — | Fallback MIME type |
 | `params` | array | `[]` | Per-file S3 params via glob patterns |
@@ -172,6 +172,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 - `s3:GetObject`
 - `s3:ListBucket`
 - `s3:DeleteObject` (if `deleteRemoved` is true)
+- `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
 - `s3:AbortMultipartUpload` (for cleanup of failed multipart uploads)
 - `s3:GetLifecycleConfiguration` and `s3:PutLifecycleConfiguration` (for configuring automatic abort of incomplete multipart uploads)
 - `s3:GetBucketTagging` and `s3:PutBucketTagging` (if `bucketTags` is used)
@@ -183,7 +184,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 
 Run `sls deploy` -- local directories are synced to their configured S3 prefixes.
 
-Run `sls remove` -- S3 objects in the configured prefixes are removed.
+Run `sls remove` -- S3 objects in the configured prefixes are removed, except for entries with `deleteRemoved: false`. CloudFormation can't remove a bucket that still has files or old versions, and the plugin warns when that is the case.
 
 Run `sls deploy --nos3ferry` -- deploy without syncing.
 
@@ -325,6 +326,22 @@ The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowe
 A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that match in any folder, such as `*.pem`, `private/` or `**/private/*`. A pattern with a fixed path, such as `/ui/private/`, only describes `localDir`. The comparison starts inside the allowed folder, so its own name never matches.
 
 Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
+
+### Several entries in one bucket
+
+Each entry manages only its own folder:
+
+```yaml
+- bucketName: my-site
+  localDir: site
+- bucketName: my-site
+  localDir: docs
+  bucketPrefix: docs # the first entry never touches this folder
+```
+
+The first entry does not delete, update or upload anything under `docs/`. If `site/docs` exists, the plugin warns that it was not uploaded. The folder of a disabled entry is not deleted either.
+
+Two entries can have the same folder only if both have `deleteRemoved: false`.
 
 ### Symbolic links
 

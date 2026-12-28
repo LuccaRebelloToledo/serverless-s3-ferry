@@ -34,7 +34,7 @@ function parseBoolean(
 }
 
 // 'assets' would also match 'assets-old/' in S3, so a prefix is always a folder
-function parsePrefix(value: unknown): string {
+export function parsePrefix(value: unknown): string {
   if (value == null || value === '') return '';
   if (typeof value !== 'string') {
     throw new ConfigValidationError(
