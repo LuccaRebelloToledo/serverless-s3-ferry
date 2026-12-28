@@ -134,7 +134,7 @@ resources:
 |--------|------|---------|-------------|
 | `bucketName` | string | — | Target S3 bucket name (required unless `bucketNameKey`) |
 | `bucketNameKey` | string | — | CloudFormation output key resolving to bucket name |
-| `localDir` | string | — | Local directory to sync (required) |
+| `localDir` | string | — | Local directory to sync (required). Must exist when `deleteRemoved` is `true`, except offline |
 | `bucketPrefix` | string | `''` | S3 key prefix for uploaded files |
 | `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir` |
 | `acl` | string | `'private'` | S3 object ACL |
@@ -142,7 +142,7 @@ resources:
 | `params` | array | `[]` | Per-file S3 params via glob patterns |
 | `bucketTags` | object | — | Tags to merge into the bucket |
 | `enabled` | boolean | `true` | Disable this sync rule when `false` |
-| `preCommand` | string | — | Shell command to run before sync |
+| `preCommand` | string | — | Shell command to run before sync. All commands run before any file is listed or uploaded. Use a different `localDir` for each build: when different commands share one, remote files are not deleted |
 | `multipartThreshold` | number | `104857600` | File size in bytes above which streaming multipart upload is used (100 MB). Set to `0` to always use multipart. Must be >= 0 |
 | `partSize` | number | `16777216` | Size of each part in bytes for multipart upload (16 MB). Min: 5 MiB, Max: 5 GiB |
 | `queueSize` | number | `4` | Number of concurrent part uploads per file. Min: 1 |
