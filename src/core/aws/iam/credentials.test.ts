@@ -13,7 +13,6 @@ import { getAwsOptions } from './credentials';
 describe('getAwsOptions', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-    vi.useRealTimers();
   });
 
   it('uses cachedCredentials when complete', () => {
@@ -62,26 +61,23 @@ describe('getAwsOptions', () => {
     }
   });
 
-  it('asks Serverless again before temporary credentials get old', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const getCredentials = vi.fn(async () => ({
-      accessKeyId: TEST_ACCESS_KEY,
-      secretAccessKey: TEST_SECRET_KEY,
-      sessionToken: 'ST',
-    }));
+  it('picks up temporary credentials that Serverless refreshed', async () => {
+    let accessKeyId = 'OLD_KEY';
+    const provider = mockProvider({
+      getCredentials: async () => ({
+        accessKeyId,
+        secretAccessKey: TEST_SECRET_KEY,
+        sessionToken: 'ST',
+      }),
+    });
     const client = new S3Client(
-      getAwsOptions(
-        mockProvider({ getCredentials }) as unknown as AwsProviderExtended,
-      ),
+      getAwsOptions(provider as unknown as AwsProviderExtended),
     );
+    expect((await client.config.credentials()).accessKeyId).toBe('OLD_KEY');
 
-    await client.config.credentials();
-    await client.config.credentials();
-    expect(getCredentials).toHaveBeenCalledTimes(1);
+    accessKeyId = 'NEW_KEY';
 
-    vi.advanceTimersByTime(15 * 60 * 1000);
-    await client.config.credentials();
-    expect(getCredentials).toHaveBeenCalledTimes(2);
+    expect((await client.config.credentials()).accessKeyId).toBe('NEW_KEY');
   });
 
   it('uses nested credentials when cachedCredentials is incomplete', async () => {

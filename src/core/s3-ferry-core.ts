@@ -281,6 +281,7 @@ export class S3FerryCore {
         localDir: path.join(this.servicePath, config.localDir),
       }));
 
+    const builtFiles = new Map<string, Set<string>>();
     for (const { config, localDir } of entries) {
       if (!config.preCommand) continue;
 
@@ -295,6 +296,12 @@ export class S3FerryCore {
       } finally {
         commandProgress.remove();
       }
+
+      if (config.deleteRemoved && isReadableDirectory(localDir)) {
+        const built = builtFiles.get(localDir) ?? new Set();
+        for (const file of getLocalFiles({ dir: localDir })) built.add(file);
+        builtFiles.set(localDir, built);
+      }
     }
 
     for (const { config, localDir } of entries) {
@@ -303,7 +310,15 @@ export class S3FerryCore {
           `Invalid custom.s3Ferry: localDir '${localDir}' does not exist or is not a readable directory`,
         );
       }
-      this.getCachedLocalFiles({ localDir, cache });
+      const localFiles = new Set(this.getCachedLocalFiles({ localDir, cache }));
+
+      for (const file of builtFiles.get(localDir) ?? []) {
+        if (!localFiles.has(file)) {
+          throw new ConfigValidationError(
+            `Invalid custom.s3Ferry: '${file}' was removed by the preCommand of another entry. Use a different localDir for each build`,
+          );
+        }
+      }
     }
   }
 

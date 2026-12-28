@@ -200,6 +200,47 @@ describe('S3FerryCore', () => {
       expect(deletedKeys()).toEqual([]);
     });
 
+    it('rejects when another preCommand removes the files an entry built', async () => {
+      const build = (file: string) =>
+        `rm -rf "${tmpDir}/dist" && mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/${file}"`;
+      const core = createCore([
+        {
+          bucketName: 'first-bucket',
+          localDir: 'dist',
+          preCommand: build('a.js'),
+        },
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: build('b.js'),
+        },
+      ]);
+
+      await expect(core.sync()).rejects.toThrow(ConfigValidationError);
+
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+
+    it('accepts preCommands that build on each other in the same localDir', async () => {
+      const core = createCore([
+        {
+          bucketName: 'first-bucket',
+          localDir: 'dist',
+          preCommand: `mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/a.js"`,
+        },
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: `echo new > "${tmpDir}/dist/b.js"`,
+        },
+      ]);
+
+      await core.sync();
+
+      expect(uploadedKeys('first-bucket').sort()).toEqual(['a.js', 'b.js']);
+      expect(uploadedKeys().sort()).toEqual(['a.js', 'b.js']);
+    });
+
     it.each([
       ['does not exist', () => {}],
       ['is a file', (dir: string) => fs.writeFileSync(dir, 'content')],

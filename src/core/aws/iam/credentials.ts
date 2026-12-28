@@ -48,8 +48,8 @@ async function resolveCredentials(
     accessKeyId,
     secretAccessKey,
     sessionToken,
-    // Serverless omits the expiration. Without one the SDK never asks again,
-    // and a sync that outlives the session fails
+    // Serverless omits the real expiration. Without one the SDK never asks
+    // again, and a sync that outlives the session fails
     ...(sessionToken && {
       expiration: new Date(Date.now() + CREDENTIALS_LIFETIME_MS),
     }),
