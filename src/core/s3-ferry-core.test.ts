@@ -219,6 +219,17 @@ describe('S3FerryCore', () => {
       },
     );
 
+    it('neither rejects nor deletes for a missing localDir when offline', async () => {
+      const core = createCore([
+        { bucketName: TEST_BUCKET, localDir: 'not-built' },
+      ]);
+      core.setOffline();
+
+      await expect(core.performFullSync()).resolves.toBeUndefined();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
     it('does not reject a missing localDir when deleteRemoved is false', async () => {
       const core = createCore([
         { bucketName: TEST_BUCKET, localDir: 'optional', deleteRemoved: false },

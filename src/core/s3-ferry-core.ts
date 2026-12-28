@@ -94,12 +94,13 @@ export class S3FerryCore {
     preResolved?: ResolvedBucket[],
     localFilesCache = new Map<string, string[]>(),
   ): Promise<void> {
-    let ambiguousDirs = new Set<string>();
+    // Local directories that can't tell which remote files were removed
+    let keepRemoteDirs = new Set<string>();
 
     return this.forEachBucket({
       prepare: (buckets) => {
-        ambiguousDirs = this.findAmbiguousDirs(buckets);
-        this.prepareLocalFiles(buckets, localFilesCache);
+        keepRemoteDirs = this.findAmbiguousDirs(buckets);
+        this.prepareLocalFiles(buckets, localFilesCache, keepRemoteDirs);
       },
       taskMessage: this.bucket
         ? `Syncing directory attached to S3 bucket ${this.bucket}`
@@ -145,7 +146,8 @@ export class S3FerryCore {
             bucket: bucketName,
             prefix: config.bucketPrefix,
             acl: config.acl,
-            deleteRemoved: config.deleteRemoved && !ambiguousDirs.has(localDir),
+            deleteRemoved:
+              config.deleteRemoved && !keepRemoteDirs.has(localDir),
             defaultContentType: config.defaultContentType,
             params: paramMatchers,
             maxConcurrency: DEFAULT_MAX_CONCURRENCY,
@@ -305,6 +307,7 @@ export class S3FerryCore {
   private prepareLocalFiles(
     buckets: ResolvedBucket[],
     cache: Map<string, string[]>,
+    keepRemoteDirs: Set<string>,
   ): void {
     const entries = buckets
       .filter(({ config }) => config.enabled)
@@ -331,9 +334,13 @@ export class S3FerryCore {
 
     for (const { config, localDir } of entries) {
       if (config.deleteRemoved && !isReadableDirectory(localDir)) {
-        throw new ConfigValidationError(
-          `Invalid custom.s3Ferry: localDir '${localDir}' does not exist or is not a readable directory`,
-        );
+        // `sls offline start` must keep working before the first build
+        if (!this.isOffline()) {
+          throw new ConfigValidationError(
+            `Invalid custom.s3Ferry: localDir '${localDir}' does not exist or is not a readable directory`,
+          );
+        }
+        keepRemoteDirs.add(localDir);
       }
       this.getCachedLocalFiles({ localDir, cache });
     }
