@@ -44,6 +44,30 @@ Watch mode:
 npm run test:watch
 ```
 
+### Integration tests
+
+These run the compiled plugin against [moto](https://docs.getmoto.org/), a local AWS server. They use fake credentials and refuse any address other than `127.0.0.1`.
+
+Start the server with Docker:
+
+```sh
+docker run --rm -p 127.0.0.1:5055:5000 motoserver/moto:5.2.7
+```
+
+Or with Python:
+
+```sh
+pip install 'moto[server]==5.2.7'
+moto_server -p 5055
+```
+
+Then build the plugin and run the tests:
+
+```sh
+npm run build
+npm run test:integration
+```
+
 ## Pull Request Process
 
 1. Create a feature branch from `main`

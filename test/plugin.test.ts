@@ -1,0 +1,289 @@
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  CloudFormationClient,
+  CreateStackCommand,
+} from '@aws-sdk/client-cloudformation';
+import {
+  CreateBucketCommand,
+  GetBucketLifecycleConfigurationCommand,
+  GetBucketTaggingCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutBucketTaggingCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+type Hook = () => Promise<void>;
+type PluginClass = new (
+  serverless: unknown,
+  options: Record<string, unknown>,
+  logging: unknown,
+) => { hooks: Record<string, Hook> };
+
+// The published entry point, not the TypeScript sources
+const Plugin = createRequire(path.resolve('package.json'))(
+  './dist/index.js',
+) as PluginClass;
+
+const BUCKET = 'site';
+const STACK = 'service-dev';
+const s3 = new S3Client();
+
+describe('compiled plugin against a local S3 server', () => {
+  let servicePath: string;
+
+  beforeEach(async () => {
+    const response = await fetch(
+      `${process.env['AWS_ENDPOINT_URL']}/moto-api/reset`,
+      { method: 'POST' },
+    );
+    expect(response.ok).toBe(true);
+    await s3.send(new CreateBucketCommand({ Bucket: BUCKET }));
+    servicePath = fs.mkdtempSync(path.join(os.tmpdir(), 's3-ferry-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(servicePath, { recursive: true, force: true });
+  });
+
+  function write(file: string, content: string | Buffer = file): void {
+    const fullPath = path.join(servicePath, file);
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, content);
+  }
+
+  // Same shape as the AWS provider of Serverless Framework v4
+  function runHook(name: string, s3Ferry: unknown): Promise<void> {
+    const provider = {
+      cachedCredentials: null,
+      naming: { getStackName: () => STACK },
+      getRegion: () => 'us-east-1',
+      getCredentials: async () => ({
+        accessKeyId: 'framework',
+        secretAccessKey: 'framework',
+        sessionToken: 'framework',
+      }),
+    };
+    const serverless = {
+      service: {
+        custom: { s3Ferry },
+        serverless: { config: { servicePath } },
+      },
+      getProvider: () => provider,
+    };
+    const logging = {
+      log: {
+        error: vi.fn(),
+        notice: vi.fn(),
+        success: vi.fn(),
+        verbose: vi.fn(),
+        warning: vi.fn(),
+      },
+      progress: { create: () => ({ update: vi.fn(), remove: vi.fn() }) },
+    };
+    const hook = new Plugin(serverless, {}, logging).hooks[name];
+    if (!hook) throw new Error(`Hook ${name} is not registered`);
+    return hook();
+  }
+
+  const deploy = (s3Ferry: unknown) => runHook('after:deploy:deploy', s3Ferry);
+
+  async function putRemote(...keys: string[]): Promise<void> {
+    for (const Key of keys) {
+      await s3.send(
+        new PutObjectCommand({ Bucket: BUCKET, Key, Body: 'remote' }),
+      );
+    }
+  }
+
+  async function remoteKeys(): Promise<string[]> {
+    const { Contents = [] } = await s3.send(
+      new ListObjectsV2Command({ Bucket: BUCKET }),
+    );
+    return Contents.map(({ Key }) => Key ?? '').sort();
+  }
+
+  const head = (Key: string) =>
+    s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key }));
+
+  it('mirrors the local directory and keeps objects outside the prefix', async () => {
+    write('dist/index.html', '<h1>new</h1>');
+    write('dist/js/app.js');
+    await putRemote('assets/index.html', 'assets/old.js', 'other/keep.txt');
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', bucketPrefix: 'assets/' },
+    ]);
+
+    expect(await remoteKeys()).toEqual([
+      'assets/index.html',
+      'assets/js/app.js',
+      'other/keep.txt',
+    ]);
+    const page = await s3.send(
+      new GetObjectCommand({ Bucket: BUCKET, Key: 'assets/index.html' }),
+    );
+    expect(await page.Body?.transformToString()).toBe('<h1>new</h1>');
+    expect(page.ContentType).toBe('text/html');
+  });
+
+  it('uploads what preCommand builds and deletes only what it no longer builds', async () => {
+    await putRemote('index.html', 'old.js');
+
+    await deploy([
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        preCommand: `mkdir "${servicePath}/dist" && echo new > "${servicePath}/dist/index.html"`,
+      },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['index.html']);
+    expect((await head('index.html')).ContentLength).toBe('new\n'.length);
+  });
+
+  it('keeps every object when localDir does not exist', async () => {
+    await putRemote('index.html', 'app.js');
+
+    await expect(
+      deploy([{ bucketName: BUCKET, localDir: 'typo' }]),
+    ).rejects.toThrow('does not exist');
+
+    expect(await remoteKeys()).toEqual(['app.js', 'index.html']);
+  });
+
+  it('keeps removed files when deleteRemoved is false', async () => {
+    write('dist/index.html');
+    await putRemote('old.js');
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', deleteRemoved: false },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['index.html', 'old.js']);
+  });
+
+  it('does not upload unchanged files again', async () => {
+    write('dist/index.html');
+    const config = [{ bucketName: BUCKET, localDir: 'dist' }];
+    await deploy(config);
+    // Only a new upload would restore the metadata this copy lacks
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: 'index.html',
+        Body: 'dist/index.html',
+        Metadata: { untouched: 'yes' },
+      }),
+    );
+
+    await deploy(config);
+
+    expect((await head('index.html')).Metadata).toEqual({ untouched: 'yes' });
+  });
+
+  it('applies params to new and unchanged files', async () => {
+    write('dist/index.html');
+    write('dist/app.js');
+    await deploy([{ bucketName: BUCKET, localDir: 'dist' }]);
+
+    await deploy([
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        params: [{ '*.html': { CacheControl: 'no-cache' } }],
+      },
+    ]);
+
+    const page = await head('index.html');
+    expect(page.CacheControl).toBe('no-cache');
+    expect(page.ContentType).toBe('text/html');
+    expect((await head('app.js')).CacheControl).toBeUndefined();
+  });
+
+  it('uploads large files in parts and recognizes them on the next deploy', async () => {
+    write('dist/video.bin', Buffer.alloc(12 * 1024 * 1024, 7));
+    const config = [
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        multipartThreshold: 6 * 1024 * 1024,
+        partSize: 5 * 1024 * 1024,
+      },
+    ];
+    await deploy(config);
+    const first = await head('video.bin');
+
+    await deploy(config);
+
+    expect(first.ETag).toMatch(/-3"$/);
+    expect(first.ContentLength).toBe(12 * 1024 * 1024);
+    const { LastModified } = await head('video.bin');
+    expect(LastModified).toEqual(first.LastModified);
+  });
+
+  it('merges bucket tags and adds the lifecycle rule', async () => {
+    write('dist/index.html');
+    await s3.send(
+      new PutBucketTaggingCommand({
+        Bucket: BUCKET,
+        Tagging: { TagSet: [{ Key: 'team', Value: 'web' }] },
+      }),
+    );
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', bucketTags: { env: 'dev' } },
+    ]);
+
+    const { TagSet } = await s3.send(
+      new GetBucketTaggingCommand({ Bucket: BUCKET }),
+    );
+    expect(TagSet).toHaveLength(2);
+    expect(TagSet).toEqual(
+      expect.arrayContaining([
+        { Key: 'team', Value: 'web' },
+        { Key: 'env', Value: 'dev' },
+      ]),
+    );
+    const { Rules } = await s3.send(
+      new GetBucketLifecycleConfigurationCommand({ Bucket: BUCKET }),
+    );
+    expect(Rules).toHaveLength(1);
+    expect(Rules?.[0]?.AbortIncompleteMultipartUpload).toEqual({
+      DaysAfterInitiation: 7,
+    });
+  });
+
+  it('finds the bucket name in the stack outputs', async () => {
+    write('dist/index.html');
+    await new CloudFormationClient().send(
+      new CreateStackCommand({
+        StackName: STACK,
+        TemplateBody: JSON.stringify({
+          Resources: { Queue: { Type: 'AWS::SQS::Queue' } },
+          Outputs: { SiteBucket: { Value: BUCKET } },
+        }),
+      }),
+    );
+
+    await deploy([{ bucketNameKey: 'SiteBucket', localDir: 'dist' }]);
+
+    expect(await remoteKeys()).toEqual(['index.html']);
+  });
+
+  it('removes only the objects under the prefix on sls remove', async () => {
+    await putRemote('assets/a.js', 'assets/b.js', 'other/keep.txt');
+
+    await runHook('before:remove:remove', [
+      { bucketName: BUCKET, localDir: 'dist', bucketPrefix: 'assets/' },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['other/keep.txt']);
+  });
+});

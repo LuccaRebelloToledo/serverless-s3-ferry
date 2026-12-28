@@ -45,7 +45,7 @@ The main session plans, delegates, verifies and decides. Delegate work that spli
 These pass on the Node.js version in `.nvmrc`:
 
 ```sh
-npm run lint:ci && npm run coverage && npm run build && npm run test:dist
+npm run lint:ci && npm run coverage && npm run build && npm run test:dist && npm run test:integration
 ```
 
-`test:dist` loads the compiled plugin, because Vitest only runs `src`.
+`test:dist` loads the compiled plugin, because the unit tests only run `src`. `test:integration` runs it against a local AWS server, which must be started first (see CONTRIBUTING.md).
