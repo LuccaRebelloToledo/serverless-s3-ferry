@@ -126,8 +126,7 @@ describe('S3FerryCore', () => {
   });
 
   describe('local files used for deletion', () => {
-    function createCore(rawConfig: RawBucketConfig[]) {
-      const logging = mockLogging();
+    function createCore(rawConfig: RawBucketConfig[], logging = mockLogging()) {
       return new S3FerryCore({
         provider: mockProvider() as unknown as AwsProviderExtended,
         rawConfig,
@@ -176,7 +175,7 @@ describe('S3FerryCore', () => {
       expect(deletedKeys()).toEqual(['removed.js']);
     });
 
-    it('lists entries without a preCommand after every preCommand ran', async () => {
+    it('runs every preCommand before listing the files of any entry', async () => {
       fs.mkdirSync(path.join(tmpDir, 'dist'));
       fs.writeFileSync(path.join(tmpDir, 'dist', 'index.html'), 'content');
       const core = createCore([
@@ -200,75 +199,25 @@ describe('S3FerryCore', () => {
       expect(deletedKeys()).toEqual([]);
     });
 
-    it('syncs each build to its own bucket when entries rebuild the same localDir', async () => {
-      const build = (file: string) =>
-        `rm -rf "${tmpDir}/dist" && mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/${file}"`;
-      const params = [{ '*.js': { CacheControl: 'no-cache' } }];
-      s3Mock.on(ListObjectsV2Command, { Bucket: 'first-bucket' }).resolves({
-        Contents: [{ Key: 'a.js', ETag: '"old"' }],
-      });
-      s3Mock.on(ListObjectsV2Command, { Bucket: TEST_BUCKET }).resolves({
-        Contents: [{ Key: 'b.js', ETag: '"old"' }],
-      });
-      const core = createCore([
-        {
-          bucketName: 'first-bucket',
-          localDir: 'dist',
-          preCommand: build('a.js'),
-          params,
-        },
-        {
-          bucketName: TEST_BUCKET,
-          localDir: 'dist',
-          preCommand: build('b.js'),
-          params,
-        },
-      ]);
-
-      await core.performFullSync();
-
-      expect(uploadedKeys('first-bucket')).toEqual(['a.js']);
-      expect(uploadedKeys()).toEqual(['b.js']);
-      expect(deletedKeys()).toEqual([]);
-      const copies = s3Mock
-        .commandCalls(CopyObjectCommand)
-        .map((call) => call.args[0].input.CopySource);
-      expect(copies).toEqual(['first-bucket/a.js', `${TEST_BUCKET}/b.js`]);
-    });
-
-    it('finishes the running sync before a later entry fails', async () => {
-      const core = createCore([
-        {
-          bucketName: 'first-bucket',
-          localDir: 'dist',
-          preCommand: `mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/index.html"`,
-        },
-        { bucketName: TEST_BUCKET, localDir: 'typo' },
-      ]);
-
-      await expect(core.sync()).rejects.toThrow(ConfigValidationError);
-
-      expect(uploadedKeys('first-bucket')).toEqual(['index.html']);
-      expect(deletedKeys()).toEqual(['removed.js']);
-      expect(uploadedKeys()).toEqual([]);
-    });
-
     it.each([
       ['does not exist', () => {}],
       ['is a file', (dir: string) => fs.writeFileSync(dir, 'content')],
       ['cannot be traversed', (dir: string) => fs.mkdirSync(dir, 0o444)],
-    ])('rejects before calling S3 when a localDir %s', async (_, setup) => {
-      fs.mkdirSync(path.join(tmpDir, 'dist'));
-      setup(path.join(tmpDir, 'broken'));
-      const core = createCore([
-        { bucketName: 'first-bucket', localDir: 'dist' },
-        { bucketName: TEST_BUCKET, localDir: 'broken' },
-      ]);
+    ])(
+      'rejects before calling S3 for any bucket when a localDir %s',
+      async (_, setup) => {
+        fs.mkdirSync(path.join(tmpDir, 'dist'));
+        setup(path.join(tmpDir, 'broken'));
+        const core = createCore([
+          { bucketName: 'first-bucket', localDir: 'dist' },
+          { bucketName: TEST_BUCKET, localDir: 'broken' },
+        ]);
 
-      await expect(core.sync()).rejects.toThrow(ConfigValidationError);
+        await expect(core.sync()).rejects.toThrow(ConfigValidationError);
 
-      expect(s3Mock.calls()).toHaveLength(0);
-    });
+        expect(s3Mock.calls()).toHaveLength(0);
+      },
+    );
 
     it('does not reject a missing localDir when deleteRemoved is false', async () => {
       const core = createCore([
@@ -296,6 +245,91 @@ describe('S3FerryCore', () => {
       expect(
         s3Mock.commandCalls(PutBucketLifecycleConfigurationCommand),
       ).toHaveLength(0);
+    });
+
+    it('calls S3 for no bucket when a later preCommand fails', async () => {
+      const core = createCore([
+        {
+          bucketName: 'first-bucket',
+          localDir: 'dist',
+          preCommand: `mkdir "${tmpDir}/dist"`,
+        },
+        { bucketName: TEST_BUCKET, localDir: 'dist', preCommand: 'exit 1' },
+      ]);
+
+      await expect(core.sync()).rejects.toThrow('exit 1');
+
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+
+    it('keeps files that a later preCommand builds inside another localDir', async () => {
+      const core = createCore([
+        {
+          bucketName: 'first-bucket',
+          localDir: 'dist',
+          preCommand: `mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/index.html"`,
+        },
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist/admin',
+          preCommand: `mkdir "${tmpDir}/dist/admin" && echo new > "${tmpDir}/dist/admin/app.js"`,
+        },
+      ]);
+      s3Mock.on(ListObjectsV2Command, { Bucket: 'first-bucket' }).resolves({
+        Contents: [{ Key: 'admin/app.js', ETag: '"old"' }],
+      });
+      s3Mock
+        .on(ListObjectsV2Command, { Bucket: TEST_BUCKET })
+        .resolves({ Contents: [] });
+
+      await core.sync();
+
+      expect(uploadedKeys('first-bucket').sort()).toEqual([
+        'admin/app.js',
+        'index.html',
+      ]);
+      expect(deletedKeys()).toEqual([]);
+    });
+
+    it('deletes nothing when different preCommands build the same localDir', async () => {
+      const build = (file: string) =>
+        `rm -rf "${tmpDir}/dist" && mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/${file}"`;
+      const logging = mockLogging();
+      const core = createCore(
+        [
+          {
+            bucketName: 'first-bucket',
+            localDir: 'dist',
+            preCommand: build('a.js'),
+          },
+          {
+            bucketName: TEST_BUCKET,
+            localDir: './dist/',
+            preCommand: build('b.js'),
+          },
+        ],
+        logging,
+      );
+
+      await core.sync();
+
+      expect(deletedKeys()).toEqual([]);
+      expect(logging.log.warning).toHaveBeenCalledTimes(1);
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringContaining('No remote files will be deleted'),
+      );
+    });
+
+    it('still deletes removed files when entries share the same preCommand', async () => {
+      const preCommand = `mkdir -p "${tmpDir}/dist" && echo new > "${tmpDir}/dist/index.html"`;
+      const core = createCore([
+        { bucketName: 'first-bucket', localDir: 'dist', preCommand },
+        { bucketName: TEST_BUCKET, localDir: 'dist', preCommand },
+      ]);
+
+      await core.sync();
+
+      expect(deletedKeys()).toEqual(['removed.js', 'removed.js']);
     });
 
     it('ignores a disabled entry whose localDir does not exist', async () => {
