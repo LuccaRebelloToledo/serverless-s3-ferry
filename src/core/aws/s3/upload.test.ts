@@ -1015,22 +1015,54 @@ describe('uploadDirectory', () => {
       );
     });
 
-    it('uploads files that are too large to copy', async () => {
+    it.each([
+      { ContentLength: 5 * 1024 ** 3 + 1 },
+      { StorageClass: 'GLACIER' },
+      { StorageClass: 'DEEP_ARCHIVE' },
+      { StorageClass: 'INTELLIGENT_TIERING', ArchiveStatus: 'ARCHIVE_ACCESS' },
+    ] as const)('uploads what S3 does not copy: %j', async (head) => {
       setRemote();
-      s3Mock
-        .on(HeadObjectCommand)
-        .resolves({ ContentLength: 5 * 1024 ** 3 + 1 });
+      s3Mock.on(HeadObjectCommand).resolves(head);
 
       await sync({ params: NO_CACHE });
 
       expect(copies()).toEqual([]);
       expect(puts()).toHaveLength(1);
+      // Stays in the storage class where a lifecycle rule put it
+      expect(puts()[0]?.StorageClass).toBe(
+        'StorageClass' in head ? head.StorageClass : undefined,
+      );
+    });
+
+    it('keeps the storage class of a copied file', async () => {
+      setRemote();
+      s3Mock.on(HeadObjectCommand).resolves({ StorageClass: 'GLACIER_IR' });
+
+      await sync({ params: NO_CACHE });
+
+      expect(copies()[0]?.StorageClass).toBe('GLACIER_IR');
+    });
+
+    it('warns about patterns that match no file', async () => {
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({
+        log,
+        params: [...NO_CACHE, { glob: 'private', params: {} }],
+      });
+
+      expect(log.warning).toHaveBeenCalledTimes(1);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/match no file.*private/),
+      );
     });
 
     it('never touches the remote file of another stage', async () => {
       setRemote('"other"');
+      const log = { error: vi.fn(), warning: vi.fn() };
 
       await sync({
+        log,
         stage: 'dev',
         params: [{ glob: '*', params: { OnlyForStage: 'prod' } }],
       });
@@ -1038,6 +1070,9 @@ describe('uploadDirectory', () => {
       expect(copies()).toEqual([]);
       expect(puts()).toEqual([]);
       expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/another stage.*a\.html/),
+      );
     });
   });
 });

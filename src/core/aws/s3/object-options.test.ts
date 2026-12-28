@@ -13,7 +13,7 @@ function resolve(
     glob,
     params: value,
   }));
-  return createObjectOptionsResolver({ params, ...settings })(file);
+  return createObjectOptionsResolver({ params, ...settings }).resolve(file);
 }
 
 const RULE = { CacheControl: 'no-cache' };
@@ -36,6 +36,10 @@ describe('createObjectOptionsResolver', () => {
       ['.config.json', '*.json'],
       ['!a.txt', '!a.txt'],
       ['#a.txt', '#a.txt'],
+      ['private/deep/a.pdf', 'private/'],
+      ['docs/private/a.pdf', 'private/'],
+      ['private/a.pdf', '/private/'],
+      ['docs/private/a.pdf', 'docs/private/'],
       // The same accented name in NFD and NFC
       ['cafe\u0301.txt', 'caf\u00e9.txt'],
     ])('matches %j with %j', (file, glob) => {
@@ -49,6 +53,8 @@ describe('createObjectOptionsResolver', () => {
       ['js/deep/app.js', 'js/*.js'],
       ['app.jsx', '*.js'],
       ['a.txt', '!b.txt'],
+      ['docs/private/a.pdf', '/private/'],
+      ['private.pdf', 'private/'],
     ])('does not match %j with %j', (file, glob) => {
       expect(matches(file, glob)).toBe(false);
     });
@@ -102,6 +108,28 @@ describe('createObjectOptionsResolver', () => {
     expect(resolve('a.zzz')?.params['ContentType']).toBe(
       'application/octet-stream',
     );
+  });
+
+  // The mime package reads a bare name as an extension
+  it('does not take the name of a file for its extension', () => {
+    const settings = { defaultContentType: 'text/html' };
+
+    expect(resolve('doc', {}, settings)?.params['ContentType']).toBe(
+      'text/html',
+    );
+  });
+
+  it('lists the patterns that matched no file', () => {
+    const resolver = createObjectOptionsResolver({
+      params: ['*.html', 'private', '*.zip'].map((glob) => ({
+        glob,
+        params: {},
+      })),
+    });
+    resolver.resolve('index.html');
+    resolver.resolve('private/a.pdf');
+
+    expect(resolver.unusedPatterns()).toEqual(['private', '*.zip']);
   });
 
   it('drops empty values, so a later rule can remove an earlier one', () => {

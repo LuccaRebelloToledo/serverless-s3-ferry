@@ -394,6 +394,16 @@ describe('acl and params', () => {
     },
   );
 
+  // S3 would never receive them, so the file could be published by mistake
+  it.each(['acl', 'Acl', 'onlyForStage', 'cacheControl'])(
+    'rejects the option name %s',
+    (name) => {
+      expect(() => parse({ params: [{ '*': { [name]: 'private' } }] })).toThrow(
+        `unknown option '${name}' in params`,
+      );
+    },
+  );
+
   it('stores Metadata the way S3 returns it', () => {
     const Metadata = { Owner: 'web', Version: 2 };
 

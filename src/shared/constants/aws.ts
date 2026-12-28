@@ -4,6 +4,8 @@ export const DEFAULT_MAX_CONCURRENCY = 5;
 
 // S3 Defaults
 export const S3_DIRECTIVE_REPLACE = 'REPLACE';
+// Must be restored before a copy. GLACIER_IR is not archived
+export const S3_ARCHIVE_STORAGE_CLASSES = ['GLACIER', 'DEEP_ARCHIVE'];
 export const S3_NO_SUCH_TAG_SET = 'NoSuchTagSet';
 export const S3_DELETE_BATCH_SIZE = 1000;
 

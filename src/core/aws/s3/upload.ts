@@ -18,7 +18,6 @@ import {
   type ErrorLogger,
   type ExcludeMatcher,
   getLocalFiles,
-  MAX_COPY_SIZE,
   MAX_OBJECT_SIZE,
   MAX_PARTS_PER_UPLOAD,
   type Plugin,
@@ -31,7 +30,7 @@ import {
   toS3Path,
   type UploadDirOptions,
 } from '@shared';
-import { applyObjectOptions } from './copy';
+import { applyObjectOptions, findCopyProblem } from './copy';
 import { deleteObjectsByKeys } from './delete';
 import { listAllObjects } from './list';
 import {
@@ -75,11 +74,6 @@ function computeStreamMD5(fh: fs.promises.FileHandle): Promise<string> {
   });
 }
 
-type StoredObject = Pick<
-  HeadObjectCommandOutput,
-  'ContentLength' | 'ETag' | 'Metadata'
->;
-
 export async function uploadDirectory(
   options: UploadDirectoryOptions,
 ): Promise<void> {
@@ -110,11 +104,12 @@ export async function uploadDirectory(
     remoteByKey.set(obj.Key, obj);
   }
 
-  const resolveOptions = createObjectOptionsResolver(options);
+  const resolver = createObjectOptionsResolver(options);
 
   // Build list of candidate files and track local keys (without reading file content)
   const filesToProcess: FileProcessEntry[] = [];
   const localKeys = new Set<string>();
+  const otherStageKeys: string[] = [];
 
   for (const localFile of localFiles) {
     const relativePath = toS3Path(path.relative(localDir, localFile));
@@ -122,10 +117,25 @@ export async function uploadDirectory(
 
     localKeys.add(s3Key);
 
-    const objectOptions = resolveOptions(relativePath);
-    if (!objectOptions) continue;
+    const objectOptions = resolver.resolve(relativePath);
+    if (!objectOptions) {
+      if (remoteByKey.has(s3Key)) otherStageKeys.push(s3Key);
+      continue;
+    }
 
     filesToProcess.push({ localPath: localFile, s3Key, objectOptions });
+  }
+
+  if (otherStageKeys.length > 0) {
+    log?.warning(
+      `Kept ${otherStageKeys.length} remote files in ${bucket} that OnlyForStage reserves for another stage. Delete them yourself if they should not be there: ${summarize(otherStageKeys)}`,
+    );
+  }
+  const unusedPatterns = resolver.unusedPatterns();
+  if (unusedPatterns.length > 0) {
+    log?.warning(
+      `These params patterns match no file in ${localDir}: ${summarize(unusedPatterns)}`,
+    );
   }
 
   // Determine files to delete (exist remotely but not locally)
@@ -168,7 +178,7 @@ export async function uploadDirectory(
   async function readUnchangedObject(
     key: string,
     localMD5: string,
-  ): Promise<StoredObject | undefined> {
+  ): Promise<HeadObjectCommandOutput | undefined> {
     const etag = remoteByKey.get(key)?.ETag;
     const isSameContent = etag === localMD5;
     // The ETag of a multipart upload is not the MD5 of the file
@@ -231,10 +241,7 @@ export async function uploadDirectory(
       const isUpToDate =
         stored?.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] ===
         entry.objectOptions.configHash;
-      if (
-        stored &&
-        (isUpToDate || (stored.ContentLength ?? 0) <= MAX_COPY_SIZE)
-      ) {
+      if (stored && (isUpToDate || !findCopyProblem(stored))) {
         if (!isUpToDate) {
           await applyObjectOptions({
             s3Client,
@@ -243,6 +250,7 @@ export async function uploadDirectory(
             options: entry.objectOptions,
             etag: stored.ETag,
             contentMD5: localMD5,
+            storageClass: stored.StorageClass,
           });
         }
         completedOperations++;
@@ -251,6 +259,7 @@ export async function uploadDirectory(
       }
 
       const putParams: PutObjectCommandInput = {
+        ...(stored?.StorageClass && { StorageClass: stored.StorageClass }),
         ...entry.objectOptions.params,
         Bucket: bucket,
         Key: entry.s3Key,

@@ -41,6 +41,25 @@ describe('applyObjectOptions', () => {
     });
   });
 
+  it('keeps the storage class, unless params set one', async () => {
+    const storageClass = 'STANDARD_IA';
+    expect((await copy({ storageClass }))?.StorageClass).toBe('STANDARD_IA');
+
+    s3Mock.resetHistory();
+    const options = { params: { StorageClass: 'GLACIER_IR' } };
+    expect((await copy({ storageClass, options }))?.StorageClass).toBe(
+      'GLACIER_IR',
+    );
+  });
+
+  it('names the file when the copy fails', async () => {
+    s3Mock.on(CopyObjectCommand).rejects(new Error('AccessDenied'));
+
+    await expect(copy()).rejects.toThrow(
+      `Cannot update the options of ${TEST_BUCKET}/key.txt: AccessDenied`,
+    );
+  });
+
   it('encodes the name only in CopySource', async () => {
     const input = await copy({ key: 'fotos/verão 1+2.jpg' });
 

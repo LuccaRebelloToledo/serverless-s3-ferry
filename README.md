@@ -371,10 +371,13 @@ params:
 ```
 
 - A pattern without a slash matches in any folder. With a slash, it starts at `localDir`.
+- A slash at the end, as in `private/`, matches everything in the folder.
 - When several patterns match a file, their options are merged and the last one wins.
 - These options win over `acl`, `defaultContentType` and the detected content type.
 
-The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` keeps the tags that the objects already have.
+The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` or `StorageClass` keeps what the objects already have.
+
+Only files in `localDir` are updated. With `deleteRemoved: false`, older files in the bucket keep their options, including a public ACL. Archived files and files larger than 5 GiB can't be copied, so sync uploads them again.
 
 ### ACLs
 
@@ -395,6 +398,8 @@ params:
       CacheControl: 'max-age=31536000'
       OnlyForStage: production
 ```
+
+If the file of another stage is already in the bucket, the plugin keeps it and warns about it.
 
 > **Note:** `OnlyForStage` is a special parameter handled by the plugin and is not sent to S3 as an object property.
 

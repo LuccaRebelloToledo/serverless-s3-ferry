@@ -88,6 +88,7 @@ export class S3FerryCore {
   private readonly bucket?: string;
   private readonly stage?: string;
   private offline: boolean;
+  private hasSynced = false;
   private _s3Client: S3Client | null = null;
 
   constructor(options: S3FerryCoreOptions) {
@@ -125,6 +126,7 @@ export class S3FerryCore {
   }
 
   async sync(invokedAsCommand?: boolean, run?: FullSync): Promise<void> {
+    this.hasSynced = true;
     const localFilesCache: LocalFilesCache = new Map();
 
     return this.forEachBucket({
@@ -248,8 +250,10 @@ export class S3FerryCore {
     });
   }
 
-  /** Only for the command, because sync() already updates the metadata */
+  /** Does nothing after sync(), which already updates the metadata */
   async syncMetadata(invokedAsCommand?: boolean): Promise<void> {
+    if (this.hasSynced) return;
+
     return this.forEachBucket({
       taskMessage: 'Syncing bucket metadata',
       invokedAsCommand,

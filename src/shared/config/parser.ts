@@ -117,6 +117,17 @@ function parseParams(value: unknown): ParamMatcher[] {
 }
 
 function parseObjectParams(params: ObjectParams): ObjectParams {
+  // The AWS SDK ignores unknown names, and `acl: private` would do nothing
+  for (const name of Object.keys(params)) {
+    const isMisspelled = ['ACL', ONLY_FOR_STAGE_KEY].some(
+      (known) => name !== known && name.toLowerCase() === known.toLowerCase(),
+    );
+    if (isMisspelled || !/^[A-Z]/.test(name)) {
+      throw new ConfigValidationError(
+        `Invalid custom.s3Ferry: unknown option '${name}' in params. Names are written as in the S3 API, such as CacheControl, ACL and OnlyForStage`,
+      );
+    }
+  }
   parseAcl('ACL in params', params['ACL']);
 
   // An empty variable would publish the file in every stage

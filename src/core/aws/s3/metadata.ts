@@ -9,7 +9,6 @@ import {
   DEFAULT_MAX_CONCURRENCY,
   type ErrorLogger,
   getLocalFiles,
-  MAX_COPY_SIZE,
   type ParamMatcher,
   type Plugin,
   runLimited,
@@ -18,7 +17,7 @@ import {
   S3OperationError,
   toS3Path,
 } from '@shared';
-import { applyObjectOptions } from './copy';
+import { applyObjectOptions, findCopyProblem } from './copy';
 import { listAllObjects } from './list';
 import { createObjectOptionsResolver } from './object-options';
 
@@ -45,12 +44,12 @@ export async function syncDirectoryMetadata(
   const files = options.localFiles ?? getLocalFiles({ dir: localDir, log });
   const remoteObjects = await listAllObjects({ s3Client, bucket, prefix });
   const remoteKeys = new Set(remoteObjects.map(({ Key }) => Key));
-  const resolveOptions = createObjectOptionsResolver(options);
+  const resolver = createObjectOptionsResolver(options);
 
   const filesToSync = files.flatMap((file) => {
     const relativePath = toS3Path(path.relative(localDir, file));
     const key = `${prefix}${relativePath}`;
-    const objectOptions = resolveOptions(relativePath);
+    const objectOptions = resolver.resolve(relativePath);
     return objectOptions && remoteKeys.has(key) ? [{ key, objectOptions }] : [];
   });
 
@@ -79,9 +78,10 @@ export async function syncDirectoryMetadata(
         head.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] !==
         objectOptions.configHash
       ) {
-        if ((head.ContentLength ?? 0) > MAX_COPY_SIZE) {
+        const problem = findCopyProblem(head);
+        if (problem) {
           throw new S3OperationError(
-            `Cannot update the metadata of ${bucket}/${key}, because S3 does not copy files larger than 5 GiB. Run a full sync to upload it again`,
+            `Cannot update the metadata of ${bucket}/${key}, because it is ${problem} and S3 can't copy it. Run a full sync to upload it again`,
             bucket,
           );
         }
@@ -93,6 +93,7 @@ export async function syncDirectoryMetadata(
           etag: head.ETag,
           // The local file can be newer than the remote one
           contentMD5: head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY],
+          storageClass: head.StorageClass,
         });
       }
 

@@ -116,12 +116,17 @@ describe('syncDirectoryMetadata', () => {
   it('keeps the content hash of the remote file', async () => {
     write('video.bin');
     setRemote({
-      'video.bin': { ETag: '"a-2"', Metadata: { 'content-md5': '"remote"' } },
+      'video.bin': {
+        ETag: '"a-2"',
+        Metadata: { 'content-md5': '"remote"' },
+        StorageClass: 'STANDARD_IA',
+      },
     });
 
     await sync();
 
     expect(copies()[0]?.Metadata?.['content-md5']).toBe('"remote"');
+    expect(copies()[0]?.StorageClass).toBe('STANDARD_IA');
     expect(copies()[0]?.CopySourceIfMatch).toBe('"a-2"');
   });
 
@@ -146,6 +151,14 @@ describe('syncDirectoryMetadata', () => {
     setRemote({ 'video.bin': { ContentLength: 5 * 1024 ** 3 + 1 } });
 
     await expect(sync()).rejects.toThrow(/video\.bin.*larger than 5 GiB/);
+    expect(copies()).toEqual([]);
+  });
+
+  it('explains when a file is archived', async () => {
+    write('backup.zip');
+    setRemote({ 'backup.zip': { StorageClass: 'DEEP_ARCHIVE' } });
+
+    await expect(sync()).rejects.toThrow(/backup\.zip.*archived/);
     expect(copies()).toEqual([]);
   });
 

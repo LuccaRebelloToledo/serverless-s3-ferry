@@ -28,38 +28,52 @@ interface ResolverSettings {
   stage?: string;
 }
 
-// Same rule as `exclude`: without a slash it matches in any folder
+// Without a slash it matches in any folder, and with one at the end it matches
+// everything in the folder
 function createMatcher(glob: string): Minimatch {
   const pattern = glob.normalize('NFC');
+  const isAnchored = pattern.replace(/\/$/, '').includes('/');
   return new Minimatch(
-    pattern.includes('/') ? pattern.replace(/^\.?\//, '') : `**/${pattern}`,
+    (isAnchored ? pattern.replace(/^\.?\//, '') : `**/${pattern}`).replace(
+      /\/$/,
+      '/**',
+    ),
     { dot: true, nocomment: true, nonegate: true },
   );
 }
 
-/**
- * Returns a function that gives the options of a file, by its path in localDir
- * with `/`. The result is null when the file belongs to another stage.
- */
+interface ObjectOptionsResolver {
+  /**
+   * Gives the options of a file, by its path in localDir with `/`. The result
+   * is null when the file belongs to another stage.
+   */
+  resolve(relativePath: string): ObjectOptions | null;
+  /** Patterns that matched none of the files resolved so far */
+  unusedPatterns(): string[];
+}
+
 export function createObjectOptionsResolver(
   settings: ResolverSettings,
-): (relativePath: string) => ObjectOptions | null {
+): ObjectOptionsResolver {
   const { acl, defaultContentType, params = [], stage } = settings;
   const rules = params.map((rule) => ({
     matcher: createMatcher(rule.glob),
-    params: rule.params,
+    ...rule,
   }));
+  const unused = new Set(rules);
 
-  return (relativePath) => {
+  function resolve(relativePath: string): ObjectOptions | null {
     const name = relativePath.normalize('NFC');
     const matching = rules.filter(({ matcher }) => matcher.match(name));
+    for (const rule of matching) unused.delete(rule);
     const { [ONLY_FOR_STAGE_KEY]: onlyForStage, ...merged } = Object.assign(
       { ACL: acl },
       ...matching.map((rule) => rule.params),
     ) as ObjectParams;
     if (onlyForStage !== undefined && onlyForStage !== stage) return null;
 
-    const detectedType = mime.getType(relativePath);
+    // Without a folder, mime takes a name such as `doc` for an extension
+    const detectedType = mime.getType(`/${relativePath}`);
     if (!detectedType) merged['ContentType'] ??= defaultContentType;
 
     const configured = Object.fromEntries(
@@ -72,6 +86,11 @@ export function createObjectOptionsResolver(
       },
       configHash: hashConfig(configured),
     };
+  }
+
+  return {
+    resolve,
+    unusedPatterns: () => [...unused].map(({ glob }) => glob),
   };
 }
 
