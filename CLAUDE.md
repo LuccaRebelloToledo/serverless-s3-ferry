@@ -9,6 +9,22 @@ Serverless Framework v4 plugin that syncs local directories to S3. Published to 
 - Never commit to `main`. Push or open a PR only when asked.
 - Keep each PR to one topic. Report unrelated problems instead of fixing them.
 
+## Orchestration
+
+The main session plans, delegates, verifies and decides. Delegate work that splits into independent parts or needs a lot of reading. Do small edits and lookups directly.
+
+| Task | Model | Effort |
+|---|---|---|
+| Searches, inventories, mechanical edits | haiku | low |
+| Well-specified code, tests, docs | sonnet | medium |
+| Performance analysis, multi-file refactors | sonnet | high |
+| Deletion path, security, API design, hard bugs | opus | high |
+
+- Give each subagent the goal, the files, the limits and the expected output.
+- Subagents that edit in parallel must not share files.
+- Verify findings in the code before reporting or fixing them.
+- Reviews: `/code-review medium` by default, `high` when the deletion path, credentials or public options change.
+
 ## Tests
 
 - When a test fails, fix the code. Change the test only if the expected behavior changed, and say so explicitly.

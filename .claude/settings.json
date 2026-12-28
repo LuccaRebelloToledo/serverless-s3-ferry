@@ -1,6 +1,7 @@
 {
+  "model": "opus",
+  "effortLevel": "medium",
   "env": {
-    "DO_NOT_TRACK": "1",
-    "CLAUDE_CODE_EFFORT_LEVEL": ""
+    "DO_NOT_TRACK": "1"
   }
 }
