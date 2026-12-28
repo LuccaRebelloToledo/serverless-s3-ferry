@@ -217,6 +217,19 @@ describe('compiled plugin against a local S3 server', () => {
     expect(await remoteKeys()).toEqual(['index.html', 'ui/logo.svg']);
   });
 
+  it('keeps linked files whose real folder is excluded', async () => {
+    write('dist/index.html');
+    write('dist/releases/v2/a.js');
+    fs.symlinkSync('releases/v2', path.join(servicePath, 'dist', 'latest'));
+    await putRemote('latest/a.js', 'old.js');
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', exclude: ['/releases/'] },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['index.html', 'latest/a.js']);
+  });
+
   it('uploads what preCommand builds and deletes only what it no longer builds', async () => {
     await putRemote('index.html', 'old.js');
 

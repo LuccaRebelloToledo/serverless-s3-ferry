@@ -555,6 +555,101 @@ describe('S3FerryCore', () => {
       );
     });
 
+    it('warns about excluded remote files when deleteRemoved is false', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: '.env', ETag: '"old"' }] });
+
+      await createCore(
+        [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
+        logging,
+      ).sync();
+
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringContaining('.env'),
+      );
+    });
+
+    it('keeps the remote copies of files hidden by the target of their link', async () => {
+      const logging = mockLogging();
+      fs.mkdirSync(path.join(tmpDir, 'releases', 'v2'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'releases', 'v2', 'a.js'), 'content');
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.symlinkSync('releases/v2', path.join(tmpDir, 'latest'));
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: ['latest/a.js', 'latest-old/a.js'].map((Key) => ({
+          Key,
+          ETag: '"old"',
+        })),
+      });
+
+      await createCore(
+        [{ bucketName: TEST_BUCKET, localDir: '.', exclude: ['/releases/'] }],
+        logging,
+      ).sync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+      expect(deletedKeys()).toEqual(['latest-old/a.js']);
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringContaining('latest/a.js'),
+      );
+    });
+
+    it('logs a rejected link and deletes nothing when offline', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.symlinkSync(os.tmpdir(), path.join(tmpDir, 'outside'));
+      const core = createCore(
+        [{ bucketName: TEST_BUCKET, localDir: '.' }],
+        logging,
+      );
+      core.setOffline();
+
+      await core.sync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+      expect(deletedKeys()).toEqual([]);
+      expect(logging.log.error).toHaveBeenCalledWith(
+        expect.stringContaining('allowedLinkTargets'),
+      );
+    });
+
+    it('updates metadata when a file cannot be read, because it deletes nothing', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.symlinkSync('missing', path.join(tmpDir, 'broken'));
+
+      await createCore(
+        [
+          {
+            bucketName: TEST_BUCKET,
+            localDir: '.',
+            params: [{ '*.html': { CacheControl: 'no-cache' } }],
+          },
+        ],
+        logging,
+      ).syncMetadata();
+
+      expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(1);
+      expect(logging.log.error).toHaveBeenCalledWith(
+        expect.stringContaining('broken'),
+      );
+    });
+
+    it('accepts an empty localDir when the bucket only has the folder itself', async () => {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'assets/', ETag: '"old"' }] });
+
+      await expect(
+        createCore([
+          { bucketName: TEST_BUCKET, localDir: '.', bucketPrefix: 'assets' },
+        ]).sync(),
+      ).resolves.toBeUndefined();
+    });
+
     it('applies exclude per entry when entries share a localDir', async () => {
       fs.writeFileSync(path.join(tmpDir, 'app.js'), 'content');
       fs.writeFileSync(path.join(tmpDir, 'app.js.map'), 'content');

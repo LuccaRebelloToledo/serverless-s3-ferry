@@ -320,7 +320,9 @@ exclude:
   - '!.env.example'
 ```
 
-The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded.
+The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't.
+
+A link to an excluded file or folder is left out too, whatever its name is.
 
 Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
 

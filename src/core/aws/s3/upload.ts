@@ -219,12 +219,13 @@ export async function uploadDirectory(
   // Determine files to delete (exist remotely but not locally)
   const keysToDelete: string[] = [];
   const excludedKeys: string[] = [];
-  if (deleteRemoved) {
-    for (const remoteKey of remoteByKey.keys()) {
-      if (localKeys.has(remoteKey)) continue;
+  for (const remoteKey of remoteByKey.keys()) {
+    if (localKeys.has(remoteKey)) continue;
 
-      const isKept = isExcluded?.(remoteKey.slice(prefix.length));
-      (isKept ? excludedKeys : keysToDelete).push(remoteKey);
+    if (isExcluded?.(remoteKey.slice(prefix.length))) {
+      excludedKeys.push(remoteKey);
+    } else if (deleteRemoved) {
+      keysToDelete.push(remoteKey);
     }
   }
   if (excludedKeys.length > 0) {

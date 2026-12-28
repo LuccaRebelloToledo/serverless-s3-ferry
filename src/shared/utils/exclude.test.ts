@@ -13,6 +13,8 @@ describe('createExcludeMatcher', () => {
     '.aws/credentials',
     '.ssh/id_rsa',
     'img/.DS_Store',
+    '.ENV',
+    '.Git/config',
   ])('excludes %s by default', (file) => {
     expect(createExcludeMatcher()(file)).toBe(true);
   });
@@ -39,6 +41,11 @@ describe('createExcludeMatcher', () => {
     ['blog/*.md', 'old/blog/post.md', false],
     ['blog/**', 'blog/a/b.html', true],
     ['*.md', '.notes.md', true],
+    ['*.md', 'README.MD', false],
+    ['*(1).pdf', 'report(1).pdf', true],
+    ['note@(old).md', 'note@(old).md', true],
+    ['{a,b}.txt', '{a,b}.txt', true],
+    ['{a,b}.txt', 'a.txt', false],
   ])('applies the pattern %s to %s', (pattern, file, expected) => {
     expect(createExcludeMatcher([pattern])(file)).toBe(expected);
   });

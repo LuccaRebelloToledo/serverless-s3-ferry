@@ -40,7 +40,7 @@ A disabled entry no longer updates metadata or bucket tags, its `bucketNameKey` 
 With `deleteRemoved` on, which is the default, sync now fails before changing any bucket when `localDir`:
 
 - has files or folders that can't be read, including broken links. Before, their copies in the bucket were deleted
-- is empty and the bucket has files. Before, everything was deleted. Use `sls remove` to empty a bucket
+- is empty and the bucket has files. Before, everything was deleted. To empty a bucket, use the S3 console or `aws s3 rm --recursive`. Don't use `sls remove` for this: it removes the whole service
 
 With `deleteRemoved: false`, unreadable files are logged and the others are uploaded.
 

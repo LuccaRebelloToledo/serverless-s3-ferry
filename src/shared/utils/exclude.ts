@@ -12,7 +12,7 @@ interface Rule {
 // Same rules as .gitignore: the last matching pattern wins, `!` allows a path
 // again unless its directory is left out, a pattern without a slash matches at
 // any depth, and a trailing slash matches only directories
-function parseRule(pattern: string): Rule {
+function parseRule(pattern: string, ignoreCase: boolean): Rule {
   const allows = pattern.startsWith('!');
   const onlyDirectories = pattern.endsWith('/');
   const glob = pattern.slice(
@@ -24,7 +24,10 @@ function parseRule(pattern: string): Rule {
   return {
     matcher: new Minimatch(anchored ? glob.replace(/^\//, '') : `**/${glob}`, {
       dot: true,
+      nobrace: true,
+      nocase: ignoreCase,
       nocomment: true,
+      noext: true,
       nonegate: true,
     }),
     allows,
@@ -38,7 +41,11 @@ function parseRule(pattern: string): Rule {
  * it when they are directories.
  */
 export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
-  const rules = [...DEFAULT_EXCLUDE, ...patterns].map(parseRule);
+  const rules = [
+    // `.ENV` and `.env` are the same file on macOS and Windows
+    ...DEFAULT_EXCLUDE.map((pattern) => parseRule(pattern, true)),
+    ...patterns.map((pattern) => parseRule(pattern, false)),
+  ];
 
   return (relativePath) => {
     const segments = relativePath.replace(/\/$/, '').split('/');
@@ -54,4 +61,17 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
       return rule !== undefined && !rule.allows;
     });
   };
+}
+
+/**
+ * Same, for files in the folders of allowedLinkTargets. Patterns with a folder
+ * path describe localDir, so only the default list and the names that `!`
+ * allows again apply there.
+ */
+export function createOutsideExcludeMatcher(
+  patterns: string[],
+): ExcludeMatcher {
+  return createExcludeMatcher(
+    patterns.filter((pattern) => /^![^/]+\/?$/.test(pattern)),
+  );
 }
