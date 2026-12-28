@@ -1,4 +1,4 @@
-import { DEFAULT_EXCLUDE } from '@shared';
+import { DEFAULT_EXCLUDE, SECRET_FILES } from '@shared';
 import { Minimatch } from 'minimatch';
 
 export type ExcludeMatcher = (relativePath: string) => boolean;
@@ -35,18 +35,7 @@ function parseRule(pattern: string, ignoreCase: boolean): Rule {
   };
 }
 
-/**
- * Returns a function that tells whether a path is left out. Paths are relative
- * to localDir, or to bucketPrefix for remote files. They use `/`, and end with
- * it when they are directories.
- */
-export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
-  const rules = [
-    // `.ENV` and `.env` are the same file on macOS and Windows
-    ...DEFAULT_EXCLUDE.map((pattern) => parseRule(pattern, true)),
-    ...patterns.map((pattern) => parseRule(pattern, false)),
-  ];
-
+function createMatcher(rules: Rule[]): ExcludeMatcher {
   return (relativePath) => {
     const segments = relativePath
       .normalize('NFC')
@@ -64,6 +53,26 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
       return rule !== undefined && !rule.allows;
     });
   };
+}
+
+// `.ENV` and `.env` are the same file on macOS and Windows
+const parseBuiltIn = (pattern: string) => parseRule(pattern, true);
+
+/**
+ * Returns a function that tells whether a path is left out. Paths are relative
+ * to localDir, or to bucketPrefix for remote files. They use `/`, and end with
+ * it when they are directories.
+ */
+export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
+  return createMatcher([
+    ...DEFAULT_EXCLUDE.map(parseBuiltIn),
+    ...patterns.map((pattern) => parseRule(pattern, false)),
+  ]);
+}
+
+/** Tells whether a file usually holds credentials */
+export function createSecretMatcher(): ExcludeMatcher {
+  return createMatcher(SECRET_FILES.map(parseBuiltIn));
 }
 
 /**

@@ -8,8 +8,8 @@ import {
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import {
-  createExcludeMatcher,
   createProgressTracker,
+  createSecretMatcher,
   DEFAULT_CONTENT_TYPE,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MULTIPART_THRESHOLD,
@@ -238,7 +238,7 @@ export async function uploadDirectory(
   }
   if (excludedKeys.length > 0) {
     // Secrets first, because the message only shows the first files
-    const isSecret = createExcludeMatcher();
+    const isSecret = createSecretMatcher();
     const isSecretKey = (key: string) => isSecret(key.slice(prefix.length));
     excludedKeys.sort(
       (first, second) =>

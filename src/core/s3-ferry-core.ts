@@ -646,16 +646,27 @@ export class S3FerryCore {
     const disabled = rawBuckets.filter((raw) => !isBucketEnabled(raw));
     const folders = await Promise.all(
       disabled.map(async (raw) => {
-        const prefix = this.readDisabledPrefix(raw);
+        const { prefix, problem } = readDisabledPrefix(raw);
         // Only a folder inside another entry can be deleted by it
         if (prefix === '') return [];
 
         try {
           const bucketName = await this.findDisabledBucket(raw, entries);
+          if (problem) {
+            this.log.warning(
+              `No files will be deleted in ${bucketName ?? 'any bucket'}, because the folder of a disabled entry is not known: ${problem}`,
+            );
+          }
           return [{ bucketName, prefix }];
         } catch (err: unknown) {
-          // The stack has no such bucket, so there is nothing to keep
-          if (err instanceof MissingStackOutputError) return [];
+          // Usually an entry that was never deployed. Keeping its folder would
+          // stop `sls remove` from emptying the bucket
+          if (err instanceof MissingStackOutputError) {
+            this.log.notice(
+              `The bucketNameKey '${raw.bucketNameKey}' of a disabled entry is not in the stack, so ${prefix ?? 'its folder'} is not protected from other entries`,
+            );
+            return [];
+          }
 
           this.log.warning(
             `Kept ${prefix ?? 'all files'} in every bucket, because the bucket of a disabled entry is not known: ${(err as Error).message}`,
@@ -672,13 +683,12 @@ export class S3FerryCore {
     raw: RawBucketConfig,
     entries: BucketEntry[],
   ): Promise<string | undefined> {
-    if (typeof raw.bucketName === 'string' && raw.bucketName) {
-      return raw.bucketName;
+    if (raw.bucketName) {
+      if (typeof raw.bucketName === 'string') return raw.bucketName;
+      throw new ConfigValidationError('its bucketName is not text');
     }
     if (!raw.bucketNameKey) {
-      throw new ConfigValidationError(
-        'it has no bucketName in text, or bucketNameKey',
-      );
+      throw new ConfigValidationError('it has no bucketName or bucketNameKey');
     }
 
     // An entry with both options uses bucketName, which can be another bucket
@@ -694,16 +704,16 @@ export class S3FerryCore {
       outputKey: raw.bucketNameKey,
     });
   }
+}
 
-  private readDisabledPrefix(raw: RawBucketConfig): string | undefined {
-    try {
-      return parsePrefix(raw.bucketPrefix);
-    } catch (err: unknown) {
-      this.log.warning(
-        `No files will be deleted in the bucket of a disabled entry, because its folder is not known: ${(err as Error).message}`,
-      );
-      return undefined;
-    }
+function readDisabledPrefix(raw: RawBucketConfig): {
+  prefix?: string;
+  problem?: string;
+} {
+  try {
+    return { prefix: parsePrefix(raw.bucketPrefix) };
+  } catch (err: unknown) {
+    return { problem: (err as Error).message };
   }
 }
 

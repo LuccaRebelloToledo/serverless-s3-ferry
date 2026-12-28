@@ -897,6 +897,9 @@ describe('S3FerryCore', () => {
 
         expect(deleted()).toEqual(['docs/guide.html', 'old.js']);
         expect(log.warning).not.toHaveBeenCalled();
+        expect(log.notice).toHaveBeenCalledWith(
+          expect.stringMatching(/'NotDeployed'.*docs\/ is not protected/),
+        );
       });
 
       it('keeps its folder in every bucket when the key cannot be looked up', async () => {
@@ -944,6 +947,22 @@ describe('S3FerryCore', () => {
         expect(deleted()).toEqual(['old.js']);
       });
 
+      it('deletes nothing when offline and the folder is not valid', async () => {
+        setRemote('old.js');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs', bucketPrefix: '//' },
+        ]);
+        core.setOffline();
+
+        await core.sync();
+
+        expect(deleted()).toEqual([]);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringContaining('No files will be deleted in any bucket'),
+        );
+      });
+
       it('looks up the key when the enabled entry with it uses bucketName', async () => {
         setOutputs({ Site: 'prod' });
         setRemote('old.js', 'docs/guide.html');
@@ -959,6 +978,23 @@ describe('S3FerryCore', () => {
           .map((call) => call.args[0].input)
           .find((input) => input.Bucket === 'prod');
         expect(inProd?.Delete?.Objects).toEqual([{ Key: 'old.js' }]);
+      });
+
+      it('does not promise to keep files when neither key nor folder is valid', async () => {
+        setOutputs({});
+        setRemote('old.js');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'NotDeployed', bucketPrefix: '//' },
+        ]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).not.toHaveBeenCalled();
+        expect(log.notice).toHaveBeenCalledWith(
+          expect.stringContaining('its folder is not protected'),
+        );
       });
 
       it('ignores a key when the stack has no outputs at all', async () => {
@@ -983,20 +1019,31 @@ describe('S3FerryCore', () => {
         expect(log.warning).not.toHaveBeenCalled();
       });
 
-      it('keeps its folder when bucketName is not text', async () => {
-        setRemote('old.js', 'docs/guide.html');
-        const { core, log } = setup([
-          SITE,
-          { ...KEYED, bucketName: { Ref: 'Bucket' } as unknown as string },
-        ]);
+      it.each([
+        ['alone', undefined],
+        ['with a key that is not in the stack', 'NotDeployed'],
+      ])(
+        'keeps its folder when bucketName is not text, %s',
+        async (_, bucketNameKey) => {
+          setOutputs({});
+          setRemote('old.js', 'docs/guide.html');
+          const { core, log } = setup([
+            SITE,
+            {
+              ...KEYED,
+              bucketName: { Ref: 'Bucket' } as unknown as string,
+              bucketNameKey,
+            },
+          ]);
 
-        await core.sync();
+          await core.sync();
 
-        expect(deleted()).toEqual(['old.js']);
-        expect(log.warning).toHaveBeenCalledWith(
-          expect.stringContaining('Kept docs/ in every bucket'),
-        );
-      });
+          expect(deleted()).toEqual(['old.js']);
+          expect(log.warning).toHaveBeenCalledWith(
+            expect.stringContaining('Kept docs/ in every bucket'),
+          );
+        },
+      );
 
       it('is not looked up when it covers the whole bucket', async () => {
         setRemote('old.js');
@@ -1043,13 +1090,16 @@ describe('S3FerryCore', () => {
 
     it('names published secrets before other excluded files', async () => {
       const maps = Array.from({ length: 8 }, (_, i) => `a/${i}.js.map`);
-      setRemote(...maps, 'web/.env');
+      const git = Array.from({ length: 8 }, (_, i) => `a/.git/${i}`);
+      setRemote('.DS_Store', ...git, ...maps, 'web/.env', 'web/.npmrc');
       const { core, log } = setup([{ ...SITE, exclude: ['*.map'] }]);
 
       await core.sync();
 
       expect(log.warning).toHaveBeenCalledWith(
-        expect.stringMatching(/Kept 9 remote files.*: web\/\.env, a\/0/),
+        expect.stringMatching(
+          /Kept 19 remote files.*: web\/\.env, web\/\.npmrc, /,
+        ),
       );
     });
 
