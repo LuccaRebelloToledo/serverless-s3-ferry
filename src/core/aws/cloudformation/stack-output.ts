@@ -35,14 +35,14 @@ export async function resolveStackOutput(
     new DescribeStacksCommand({ StackName: stackName }),
   );
 
-  const outputs = result.Stacks?.[0]?.Outputs;
-  if (!outputs) {
+  const stack = result.Stacks?.[0];
+  if (!stack) {
     throw new StackOutputError(
       `Failed to resolve stack output '${outputKey}' in stack '${stackName}'`,
     );
   }
 
-  const output = outputs.find((e) => e.OutputKey === outputKey);
+  const output = stack.Outputs?.find((e) => e.OutputKey === outputKey);
   if (!output?.OutputValue) {
     throw new MissingStackOutputError(
       `Output key '${outputKey}' not found in stack '${stackName}'`,

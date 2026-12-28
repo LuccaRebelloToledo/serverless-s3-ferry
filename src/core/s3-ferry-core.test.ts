@@ -961,6 +961,43 @@ describe('S3FerryCore', () => {
         expect(inProd?.Delete?.Objects).toEqual([{ Key: 'old.js' }]);
       });
 
+      it('ignores a key when the stack has no outputs at all', async () => {
+        cfnMock.on(DescribeStacksCommand).resolves({
+          Stacks: [
+            {
+              StackName: 'stack',
+              StackStatus: 'CREATE_COMPLETE',
+              CreationTime: new Date(),
+            },
+          ],
+        });
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs' },
+        ]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['docs/guide.html', 'old.js']);
+        expect(log.warning).not.toHaveBeenCalled();
+      });
+
+      it('keeps its folder when bucketName is not text', async () => {
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketName: { Ref: 'Bucket' } as unknown as string },
+        ]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringContaining('Kept docs/ in every bucket'),
+        );
+      });
+
       it('is not looked up when it covers the whole bucket', async () => {
         setRemote('old.js');
         const { core, log } = setup([
@@ -1002,6 +1039,18 @@ describe('S3FerryCore', () => {
           expect.stringMatching(/Kept docs\/ in every bucket.*no bucketName/),
         );
       });
+    });
+
+    it('names published secrets before other excluded files', async () => {
+      const maps = Array.from({ length: 8 }, (_, i) => `a/${i}.js.map`);
+      setRemote(...maps, 'web/.env');
+      const { core, log } = setup([{ ...SITE, exclude: ['*.map'] }]);
+
+      await core.sync();
+
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/Kept 9 remote files.*: web\/\.env, a\/0/),
+      );
     });
 
     it('still warns about excluded files when nothing can be deleted', async () => {

@@ -672,9 +672,13 @@ export class S3FerryCore {
     raw: RawBucketConfig,
     entries: BucketEntry[],
   ): Promise<string | undefined> {
-    if (raw.bucketName) return raw.bucketName;
+    if (typeof raw.bucketName === 'string' && raw.bucketName) {
+      return raw.bucketName;
+    }
     if (!raw.bucketNameKey) {
-      throw new ConfigValidationError('it has no bucketName or bucketNameKey');
+      throw new ConfigValidationError(
+        'it has no bucketName in text, or bucketNameKey',
+      );
     }
 
     // An entry with both options uses bucketName, which can be another bucket
