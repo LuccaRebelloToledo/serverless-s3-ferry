@@ -12,7 +12,7 @@ Node.js 24 or later.
 
 A prefix that starts with `/` or contains `//` is now an error. It usually means that a variable is empty, as in `uploads/${param:tenant, ''}/`. To use the whole bucket, omit `bucketPrefix` or leave it empty.
 
-The prefix must be text. Put values such as `'1.10'` in quotes, because YAML reads them as numbers.
+The prefix must be text. Put values such as `'1.10'` in quotes, because YAML reads them as numbers. The plugin can't detect this inside a longer prefix: with `version: 1.10`, `releases/${self:custom.version}` becomes `releases/1.1`. Write `version: '1.10'`.
 
 Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 

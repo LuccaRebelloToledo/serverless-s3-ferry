@@ -47,7 +47,7 @@ function parsePrefix(value: unknown): string {
   // would sync, and delete, in the parent folder or the whole bucket
   if (folder.startsWith('/') || folder.includes('//')) {
     throw new ConfigValidationError(
-      `Invalid custom.s3Ferry: bucketPrefix '${value}' has an empty folder name. Check for an empty variable or remove the extra '/'`,
+      `Invalid custom.s3Ferry: bucketPrefix '${value}' has an empty folder name. Check for an empty variable. Without a prefix, the whole bucket is synced and removed files are deleted from all of it`,
     );
   }
   return folder;
