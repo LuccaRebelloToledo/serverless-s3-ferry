@@ -1,39 +1,42 @@
-import {
-  CopyObjectCommand,
-  type CopyObjectCommandInput,
-  type ObjectCannedACL,
-  type S3Client,
-} from '@aws-sdk/client-s3';
-import { S3_METADATA_DIRECTIVE_REPLACE, type S3Params } from '@shared';
+import { CopyObjectCommand, type S3Client } from '@aws-sdk/client-s3';
+import { encodeSpecialCharacters, S3_DIRECTIVE_REPLACE } from '@shared';
+import { buildMetadata, type ObjectOptions } from './object-options';
 
-interface CopyObjectOptions {
+interface ApplyObjectOptionsOptions {
   s3Client: S3Client;
   bucket: string;
-  copySource: string;
   key: string;
-  acl: ObjectCannedACL;
-  contentType?: string;
-  extraParams: S3Params;
+  options: ObjectOptions;
+  /** Stops the copy if the object changed after its metadata was read */
+  etag?: string;
+  contentMD5?: string;
 }
 
-export async function copyObjectWithMetadata(
-  options: CopyObjectOptions,
-): Promise<void> {
-  const { s3Client, bucket, copySource, key, acl, contentType, extraParams } =
-    options;
-
-  const params: CopyObjectCommandInput = {
-    ...extraParams,
-    CopySource: copySource,
-    Key: key,
-    Bucket: bucket,
-    ACL: acl,
-    MetadataDirective: S3_METADATA_DIRECTIVE_REPLACE,
-  };
-
-  if (contentType) {
-    params.ContentType = contentType;
-  }
-
-  await s3Client.send(new CopyObjectCommand(params));
+/**
+ * Replaces the options of an object, which S3 only allows by copying it over
+ * itself. A copy without an ACL is private, as in an upload.
+ */
+export async function applyObjectOptions({
+  s3Client,
+  bucket,
+  key,
+  options,
+  etag,
+  contentMD5,
+}: ApplyObjectOptionsOptions): Promise<void> {
+  await s3Client.send(
+    new CopyObjectCommand({
+      ...options.params,
+      Bucket: bucket,
+      Key: key,
+      CopySource: `${bucket}/${encodeSpecialCharacters(key)}`,
+      ...(etag && { CopySourceIfMatch: etag }),
+      Metadata: buildMetadata(options, contentMD5),
+      MetadataDirective: S3_DIRECTIVE_REPLACE,
+      // Without this, S3 ignores Tagging and keeps the tags of the object
+      ...(options.params['Tagging'] != null && {
+        TaggingDirective: S3_DIRECTIVE_REPLACE,
+      }),
+    }),
+  );
 }

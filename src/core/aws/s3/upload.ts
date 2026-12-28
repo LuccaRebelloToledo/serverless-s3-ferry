@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   HeadObjectCommand,
+  type HeadObjectCommandOutput,
   type PutObjectCommandInput,
   type S3Client,
 } from '@aws-sdk/client-s3';
@@ -10,7 +11,6 @@ import { Upload } from '@aws-sdk/lib-storage';
 import {
   createProgressTracker,
   createSeverityCompare,
-  DEFAULT_CONTENT_TYPE,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MULTIPART_THRESHOLD,
   DEFAULT_PART_SIZE,
@@ -18,24 +18,27 @@ import {
   type ErrorLogger,
   type ExcludeMatcher,
   getLocalFiles,
+  MAX_COPY_SIZE,
   MAX_OBJECT_SIZE,
   MAX_PARTS_PER_UPLOAD,
-  ONLY_FOR_STAGE_KEY,
-  type ParamMatcher,
   type Plugin,
   runLimited,
+  S3_CONFIG_HASH_METADATA_KEY,
   S3_CONTENT_MD5_METADATA_KEY,
   type S3Object,
   S3OperationError,
-  type S3Params,
   summarize,
   toS3Path,
   type UploadDirOptions,
 } from '@shared';
-import mime from 'mime';
-import { Minimatch } from 'minimatch';
+import { applyObjectOptions } from './copy';
 import { deleteObjectsByKeys } from './delete';
 import { listAllObjects } from './list';
+import {
+  buildMetadata,
+  createObjectOptionsResolver,
+  type ObjectOptions,
+} from './object-options';
 
 interface UploadDirectoryOptions extends UploadDirOptions {
   s3Client: S3Client;
@@ -53,7 +56,7 @@ interface UploadDirectoryOptions extends UploadDirOptions {
 interface FileProcessEntry {
   localPath: string;
   s3Key: string;
-  s3Params: S3Params;
+  objectOptions: ObjectOptions;
 }
 
 function computeBufferMD5(buffer: Buffer): string {
@@ -72,96 +75,10 @@ function computeStreamMD5(fh: fs.promises.FileHandle): Promise<string> {
   });
 }
 
-interface IsFileUnchangedOptions {
-  s3Client: S3Client;
-  bucket: string;
-  s3Key: string;
-  localMD5: string;
-  remote?: S3Object;
-}
-
-async function isFileUnchanged(
-  options: IsFileUnchangedOptions,
-): Promise<boolean> {
-  const { s3Client, bucket, s3Key, localMD5, remote } = options;
-
-  if (!remote) {
-    return false;
-  }
-
-  // Fast path: ETag matches (works for single-part uploads)
-  if (remote.ETag && localMD5 === remote.ETag) {
-    return true;
-  }
-
-  // Slow path: multipart ETags don't match simple MD5
-  // Check content-md5 metadata stored during previous multipart upload
-  if (remote.ETag?.includes('-')) {
-    try {
-      const head = await s3Client.send(
-        new HeadObjectCommand({ Bucket: bucket, Key: s3Key }),
-      );
-      const storedMD5 = head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY];
-      if (storedMD5 && localMD5 === storedMD5) {
-        return true;
-      }
-    } catch {
-      // HeadObject failed (permissions, network) — fall back to re-uploading
-      return false;
-    }
-  }
-
-  return false;
-}
-
-interface CompiledParamMatcher {
-  matcher: Minimatch;
-  params: S3Params;
-}
-
-function compileParamMatchers(
-  params: ParamMatcher[],
-  localDir: string,
-): CompiledParamMatcher[] {
-  const resolvedDir = path.resolve(localDir);
-  return params.map((param) => ({
-    matcher: new Minimatch(`${resolvedDir}/${param.glob}`),
-    params: param.params,
-  }));
-}
-
-interface ResolveS3ParamsOptions {
-  localFile: string;
-  compiledParams?: CompiledParamMatcher[];
-  stage?: string;
-}
-
-function resolveS3Params(options: ResolveS3ParamsOptions): S3Params | null {
-  const { localFile, compiledParams, stage } = options;
-  if (!compiledParams || compiledParams.length === 0) {
-    return {};
-  }
-
-  const s3Params: S3Params = {};
-  let onlyForStage: string | undefined;
-
-  for (const param of compiledParams) {
-    if (param.matcher.match(localFile)) {
-      Object.assign(s3Params, param.params);
-      if (s3Params[ONLY_FOR_STAGE_KEY]) {
-        onlyForStage = s3Params[ONLY_FOR_STAGE_KEY];
-      }
-    }
-  }
-
-  delete s3Params[ONLY_FOR_STAGE_KEY];
-
-  if (onlyForStage && onlyForStage !== stage) {
-    return null; // skip this file
-  }
-
-  return s3Params;
-}
+type StoredObject = Pick<
+  HeadObjectCommandOutput,
+  'ContentLength' | 'ETag' | 'Metadata'
+>;
 
 export async function uploadDirectory(
   options: UploadDirectoryOptions,
@@ -171,16 +88,12 @@ export async function uploadDirectory(
     localDir,
     bucket,
     prefix,
-    acl,
     deleteRemoved,
-    defaultContentType,
-    params,
     maxConcurrency = DEFAULT_MAX_CONCURRENCY,
     multipartThreshold = DEFAULT_MULTIPART_THRESHOLD,
     partSize = DEFAULT_PART_SIZE,
     queueSize = DEFAULT_QUEUE_SIZE,
     progress,
-    stage,
     log,
     isExcluded,
     isForeign,
@@ -197,30 +110,22 @@ export async function uploadDirectory(
     remoteByKey.set(obj.Key, obj);
   }
 
-  // Pre-compile glob patterns once (avoids N*P recompilations)
-  const compiledParams = params
-    ? compileParamMatchers(params, localDir)
-    : undefined;
+  const resolveOptions = createObjectOptionsResolver(options);
 
   // Build list of candidate files and track local keys (without reading file content)
   const filesToProcess: FileProcessEntry[] = [];
   const localKeys = new Set<string>();
 
   for (const localFile of localFiles) {
-    const relativePath = path.relative(localDir, localFile);
-    const s3Key = prefix
-      ? `${prefix}${toS3Path(relativePath)}`
-      : toS3Path(relativePath);
+    const relativePath = toS3Path(path.relative(localDir, localFile));
+    const s3Key = `${prefix}${relativePath}`;
 
     localKeys.add(s3Key);
 
-    // Resolve per-file S3 params (may return null to skip)
-    const s3Params = resolveS3Params({ localFile, compiledParams, stage });
-    if (s3Params === null) {
-      continue;
-    }
+    const objectOptions = resolveOptions(relativePath);
+    if (!objectOptions) continue;
 
-    filesToProcess.push({ localPath: localFile, s3Key, s3Params });
+    filesToProcess.push({ localPath: localFile, s3Key, objectOptions });
   }
 
   // Determine files to delete (exist remotely but not locally)
@@ -257,6 +162,32 @@ export async function uploadDirectory(
       `${localDir}: sync with bucket ${bucket} (${percent}%)`,
   });
 
+  const unreadableKeys: string[] = [];
+
+  // Undefined when the object has to be uploaded again
+  async function readUnchangedObject(
+    key: string,
+    localMD5: string,
+  ): Promise<StoredObject | undefined> {
+    const etag = remoteByKey.get(key)?.ETag;
+    const isSameContent = etag === localMD5;
+    // The ETag of a multipart upload is not the MD5 of the file
+    if (!isSameContent && !etag?.includes('-')) return undefined;
+
+    try {
+      const head = await s3Client.send(
+        new HeadObjectCommand({ Bucket: bucket, Key: key }),
+      );
+      return isSameContent ||
+        head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5
+        ? head
+        : undefined;
+    } catch {
+      unreadableKeys.push(key);
+      return undefined;
+    }
+  }
+
   // Upload files with multipart support via @aws-sdk/lib-storage
   await runLimited(filesToProcess, maxConcurrency, async (entry) => {
     // Open file descriptor once to avoid TOCTOU race conditions
@@ -287,48 +218,45 @@ export async function uploadDirectory(
       // Small files: read buffer once, compute MD5 from it, reuse buffer for upload
       // Large files: stream MD5 computation, then stream upload body separately
       let localMD5: string;
-      let body: Buffer | fs.ReadStream;
+      let buffer: Buffer | undefined;
 
       if (isLargeFile) {
         localMD5 = await computeStreamMD5(fh);
-        // autoClose: false keeps the shared fd open — closed in the finally block
-        body = fh.createReadStream({ start: 0, autoClose: false });
       } else {
-        const buffer = await fh.readFile();
+        buffer = await fh.readFile();
         localMD5 = computeBufferMD5(buffer);
-        body = buffer;
       }
 
-      // Check if file has changed (supports both single-part and multipart ETags)
-      const remote = remoteByKey.get(entry.s3Key);
-      const unchanged = await isFileUnchanged({
-        s3Client,
-        bucket,
-        s3Key: entry.s3Key,
-        localMD5,
-        remote,
-      });
-      if (unchanged) {
+      const stored = await readUnchangedObject(entry.s3Key, localMD5);
+      const isUpToDate =
+        stored?.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] ===
+        entry.objectOptions.configHash;
+      if (
+        stored &&
+        (isUpToDate || (stored.ContentLength ?? 0) <= MAX_COPY_SIZE)
+      ) {
+        if (!isUpToDate) {
+          await applyObjectOptions({
+            s3Client,
+            bucket,
+            key: entry.s3Key,
+            options: entry.objectOptions,
+            etag: stored.ETag,
+            contentMD5: localMD5,
+          });
+        }
         completedOperations++;
         tracker.update(completedOperations, totalOperations);
         return;
       }
 
-      const contentType =
-        mime.getType(entry.localPath) ??
-        defaultContentType ??
-        DEFAULT_CONTENT_TYPE;
-
       const putParams: PutObjectCommandInput = {
-        ...entry.s3Params,
+        ...entry.objectOptions.params,
         Bucket: bucket,
         Key: entry.s3Key,
-        Body: body,
-        ACL: acl,
-        ContentType: contentType,
-        Metadata: {
-          [S3_CONTENT_MD5_METADATA_KEY]: localMD5,
-        },
+        // autoClose: false keeps the shared fd open — closed in the finally block
+        Body: buffer ?? fh.createReadStream({ start: 0, autoClose: false }),
+        Metadata: buildMetadata(entry.objectOptions, localMD5),
         ...(isLargeFile && { ContentLength: stat.size }),
       };
 
@@ -348,6 +276,12 @@ export async function uploadDirectory(
       await fh.close();
     }
   });
+
+  if (unreadableKeys.length > 0) {
+    log?.warning(
+      `Uploaded ${unreadableKeys.length} files to ${bucket} again, because their metadata could not be read. Check the s3:GetObject permission: ${summarize(unreadableKeys)}`,
+    );
+  }
 
   // Delete removed files
   if (keysToDelete.length > 0) {

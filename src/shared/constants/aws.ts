@@ -3,7 +3,7 @@ export const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 export const DEFAULT_MAX_CONCURRENCY = 5;
 
 // S3 Defaults
-export const S3_METADATA_DIRECTIVE_REPLACE = 'REPLACE';
+export const S3_DIRECTIVE_REPLACE = 'REPLACE';
 export const S3_NO_SUCH_TAG_SET = 'NoSuchTagSet';
 export const S3_DELETE_BATCH_SIZE = 1000;
 
@@ -12,6 +12,7 @@ export const DEFAULT_MULTIPART_THRESHOLD = 100 * 1024 * 1024; // 100MB
 export const DEFAULT_PART_SIZE = 16 * 1024 * 1024; // 16MB (recommended 16-64MB)
 export const DEFAULT_QUEUE_SIZE = 4; // concurrent part uploads per file (total = maxConcurrency * queueSize = 20)
 export const S3_CONTENT_MD5_METADATA_KEY = 'content-md5';
+export const S3_CONFIG_HASH_METADATA_KEY = 's3-ferry-config';
 
 // Lifecycle Rule Defaults
 export const DEFAULT_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS = 7;
@@ -32,5 +33,6 @@ export const MIN_PART_SIZE = 5 * 1024 * 1024; // 5 MiB
 export const MAX_PART_SIZE = 5 * 1024 * 1024 * 1024; // 5 GiB
 export const MAX_PARTS_PER_UPLOAD = 10_000;
 export const MAX_OBJECT_SIZE = MAX_PARTS_PER_UPLOAD * MAX_PART_SIZE; // ~48.8 TiB
+export const MAX_COPY_SIZE = 5 * 1024 * 1024 * 1024; // 5 GiB
 export const MIN_QUEUE_SIZE = 1;
 export const MIN_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS = 1;

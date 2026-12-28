@@ -2,75 +2,72 @@ import { CopyObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createTestS3Client, TEST_BUCKET } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { copyObjectWithMetadata } from './copy';
+import { applyObjectOptions } from './copy';
 
-describe('copyObjectWithMetadata', () => {
+describe('applyObjectOptions', () => {
   const s3Mock = mockClient(S3Client);
 
   beforeEach(() => {
     s3Mock.reset();
+    s3Mock.on(CopyObjectCommand).resolves({});
   });
 
   afterEach(() => {
     s3Mock.restore();
   });
 
-  it('sends CopyObjectCommand with MetadataDirective REPLACE', async () => {
-    s3Mock.on(CopyObjectCommand).resolves({});
-
-    const client = createTestS3Client();
-    await copyObjectWithMetadata({
-      s3Client: client,
+  async function copy(
+    overrides: Partial<Parameters<typeof applyObjectOptions>[0]> = {},
+  ) {
+    await applyObjectOptions({
+      s3Client: createTestS3Client(),
       bucket: TEST_BUCKET,
-      copySource: `${TEST_BUCKET}/key.txt`,
       key: 'key.txt',
-      acl: 'private',
-      extraParams: {},
+      options: { params: { ContentType: 'text/plain' }, configHash: 'abc' },
+      ...overrides,
     });
+    return s3Mock.commandCalls(CopyObjectCommand)[0]?.args[0].input;
+  }
 
-    const call = s3Mock.commandCalls(CopyObjectCommand)[0];
-    if (!call) throw new Error('Expected CopyObjectCommand call');
-    expect(call.args[0].input.MetadataDirective).toBe('REPLACE');
-    expect(call.args[0].input.Bucket).toBe(TEST_BUCKET);
-    expect(call.args[0].input.Key).toBe('key.txt');
-    expect(call.args[0].input.ACL).toBe('private');
-    expect(call.args[0].input.ContentType).toBeUndefined();
+  it('replaces the options of the object and keeps its content', async () => {
+    expect(await copy({ etag: '"etag"', contentMD5: '"md5"' })).toEqual({
+      Bucket: TEST_BUCKET,
+      Key: 'key.txt',
+      CopySource: `${TEST_BUCKET}/key.txt`,
+      CopySourceIfMatch: '"etag"',
+      MetadataDirective: 'REPLACE',
+      ContentType: 'text/plain',
+      Metadata: { 'content-md5': '"md5"', 's3-ferry-config': 'abc' },
+    });
   });
 
-  it('includes contentType when provided', async () => {
-    s3Mock.on(CopyObjectCommand).resolves({});
+  it('encodes the name only in CopySource', async () => {
+    const input = await copy({ key: 'fotos/verão 1+2.jpg' });
 
-    const client = createTestS3Client();
-    await copyObjectWithMetadata({
-      s3Client: client,
-      bucket: TEST_BUCKET,
-      copySource: 'b/k',
-      key: 'k',
-      acl: 'public-read',
-      contentType: 'text/html',
-      extraParams: {},
-    });
-
-    const call = s3Mock.commandCalls(CopyObjectCommand)[0];
-    if (!call) throw new Error('Expected CopyObjectCommand call');
-    expect(call.args[0].input.ContentType).toBe('text/html');
+    expect(input?.Key).toBe('fotos/verão 1+2.jpg');
+    expect(input?.CopySource).toBe(
+      `${TEST_BUCKET}/fotos/ver%C3%A3o%201%2B2.jpg`,
+    );
   });
 
-  it('merges extraParams', async () => {
-    s3Mock.on(CopyObjectCommand).resolves({});
+  it('replaces the object tags only when they are configured', async () => {
+    const input = await copy({ options: { params: { Tagging: 'team=web' } } });
 
-    const client = createTestS3Client();
-    await copyObjectWithMetadata({
-      s3Client: client,
-      bucket: TEST_BUCKET,
-      copySource: 'b/k',
-      key: 'k',
-      acl: 'private',
-      extraParams: { CacheControl: 'max-age=300' },
+    expect(input?.Tagging).toBe('team=web');
+    expect(input?.TaggingDirective).toBe('REPLACE');
+  });
+
+  it('does not let params change what is copied', async () => {
+    const input = await copy({
+      options: {
+        params: { Bucket: 'other', Key: 'other', CopySource: 'other/key' },
+      },
     });
 
-    const call = s3Mock.commandCalls(CopyObjectCommand)[0];
-    if (!call) throw new Error('Expected CopyObjectCommand call');
-    expect(call.args[0].input.CacheControl).toBe('max-age=300');
+    expect(input).toMatchObject({
+      Bucket: TEST_BUCKET,
+      Key: 'key.txt',
+      CopySource: `${TEST_BUCKET}/key.txt`,
+    });
   });
 });

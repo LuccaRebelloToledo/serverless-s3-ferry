@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectsCommand,
   HeadObjectCommand,
@@ -28,6 +29,8 @@ describe('uploadDirectory', () => {
 
   beforeEach(() => {
     s3Mock.reset();
+    s3Mock.on(HeadObjectCommand).resolves({});
+    s3Mock.on(CopyObjectCommand).resolves({});
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'upload-test-'));
   });
 
@@ -894,5 +897,147 @@ describe('uploadDirectory', () => {
     ).rejects.toThrow('exceeding the S3 limit of 10000 parts');
 
     openSpy.mockRestore();
+  });
+
+  describe('options of unchanged files', () => {
+    const content = 'content';
+    const NO_CACHE = [{ glob: '*', params: { CacheControl: 'no-cache' } }];
+
+    function sync(
+      overrides: Partial<Parameters<typeof uploadDirectory>[0]> = {},
+    ) {
+      return uploadDirectory({
+        s3Client: createTestS3Client(),
+        localDir: tmpDir,
+        bucket: TEST_BUCKET,
+        prefix: '',
+        deleteRemoved: true,
+        progress: mockProgress(),
+        ...overrides,
+      });
+    }
+
+    const puts = () =>
+      s3Mock.commandCalls(PutObjectCommand).map((call) => call.args[0].input);
+    const copies = () =>
+      s3Mock.commandCalls(CopyObjectCommand).map((call) => call.args[0].input);
+
+    function setRemote(ETag = md5Etag(content)): void {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'a.html', ETag }] });
+    }
+
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'a.html'), content);
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+    });
+
+    it('sends no ACL and no config hash when nothing is configured', async () => {
+      await sync();
+
+      expect(puts()[0]).not.toHaveProperty('ACL');
+      expect(puts()[0]?.Metadata).toEqual({ 'content-md5': md5Etag(content) });
+    });
+
+    it('applies new options with a copy, and only once', async () => {
+      setRemote();
+
+      await sync({ params: NO_CACHE, acl: 'public-read' });
+
+      expect(puts()).toEqual([]);
+      expect(copies()).toHaveLength(1);
+      expect(copies()[0]).toMatchObject({
+        Key: 'a.html',
+        ACL: 'public-read',
+        CacheControl: 'no-cache',
+        ContentType: 'text/html',
+      });
+
+      const Metadata = copies()[0]?.Metadata;
+      s3Mock.on(HeadObjectCommand).resolves({ Metadata });
+      await sync({ params: NO_CACHE, acl: 'public-read' });
+      expect(copies()).toHaveLength(1);
+    });
+
+    it('stores the same hash when it uploads', async () => {
+      await sync({ params: NO_CACHE });
+      setRemote();
+      s3Mock.on(HeadObjectCommand).resolves({ Metadata: puts()[0]?.Metadata });
+
+      await sync({ params: NO_CACHE });
+
+      expect(copies()).toEqual([]);
+      expect(puts()).toHaveLength(1);
+    });
+
+    it('makes a file private again when acl is removed', async () => {
+      setRemote();
+      s3Mock.on(HeadObjectCommand).resolves({
+        Metadata: { 's3-ferry-config': 'hash-of-public-read' },
+      });
+
+      await sync();
+
+      // S3 gives a copy the default private ACL when none is sent
+      expect(copies()).toHaveLength(1);
+      expect(copies()[0]).not.toHaveProperty('ACL');
+    });
+
+    it('leaves files that never had options alone', async () => {
+      setRemote();
+      s3Mock.on(HeadObjectCommand).resolves({ Metadata: { other: 'tool' } });
+
+      await sync();
+
+      expect(copies()).toEqual([]);
+      expect(puts()).toEqual([]);
+    });
+
+    it('uploads again, with one warning, when the metadata cannot be read', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'b.html'), content);
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: ['a.html', 'b.html'].map((Key) => ({
+          Key,
+          ETag: md5Etag(content),
+        })),
+      });
+      s3Mock.on(HeadObjectCommand).rejects(new Error('Forbidden'));
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({ log });
+
+      expect(puts()).toHaveLength(2);
+      expect(log.warning).toHaveBeenCalledTimes(1);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/2 files.*s3:GetObject.*a\.html/),
+      );
+    });
+
+    it('uploads files that are too large to copy', async () => {
+      setRemote();
+      s3Mock
+        .on(HeadObjectCommand)
+        .resolves({ ContentLength: 5 * 1024 ** 3 + 1 });
+
+      await sync({ params: NO_CACHE });
+
+      expect(copies()).toEqual([]);
+      expect(puts()).toHaveLength(1);
+    });
+
+    it('never touches the remote file of another stage', async () => {
+      setRemote('"other"');
+
+      await sync({
+        stage: 'dev',
+        params: [{ glob: '*', params: { OnlyForStage: 'prod' } }],
+      });
+
+      expect(copies()).toEqual([]);
+      expect(puts()).toEqual([]);
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+    });
   });
 });

@@ -12,6 +12,7 @@ import {
   DeleteObjectsCommand,
   GetBucketLifecycleConfigurationCommand,
   GetBucketTaggingCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutBucketLifecycleConfigurationCommand,
   PutBucketTaggingCommand,
@@ -499,6 +500,10 @@ describe('ServerlessS3Ferry', () => {
     it('copies objects with metadata params', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
 
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'index.html' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
       s3Mock.on(CopyObjectCommand).resolves({});
 
       const plugin = new ServerlessS3Ferry(
@@ -528,6 +533,10 @@ describe('ServerlessS3Ferry', () => {
     it('ignores files with mismatched OnlyForStage', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
 
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'index.html' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
       s3Mock.on(CopyObjectCommand).resolves({});
 
       const plugin = new ServerlessS3Ferry(
@@ -583,6 +592,10 @@ describe('ServerlessS3Ferry', () => {
     it('filters by --bucket option', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.css'), 'body{}');
 
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'file.css' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
       s3Mock.on(CopyObjectCommand).resolves({});
 
       const plugin = new ServerlessS3Ferry(
@@ -749,6 +762,10 @@ describe('ServerlessS3Ferry', () => {
   describe('hook: s3ferry:metadata logs success', () => {
     it('logs success when invoked as command', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'index.html' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
       s3Mock.on(CopyObjectCommand).resolves({});
 
       const logging = mockLogging();
@@ -813,7 +830,7 @@ describe('ServerlessS3Ferry', () => {
   });
 
   describe('hook: after:deploy:deploy', () => {
-    it('runs full sync (sync + metadata + tags)', async () => {
+    it('runs full sync (files + tags)', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
       s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
       s3Mock.on(PutObjectCommand).resolves({});
@@ -836,9 +853,6 @@ describe('ServerlessS3Ferry', () => {
       >;
       expect(log['verbose']).toHaveBeenCalledWith(
         expect.stringContaining('Synced files to S3 buckets'),
-      );
-      expect(log['verbose']).toHaveBeenCalledWith(
-        expect.stringContaining('Synced bucket metadata'),
       );
       expect(log['verbose']).toHaveBeenCalledWith(
         expect.stringContaining('Updated bucket tags'),
@@ -1010,6 +1024,10 @@ describe('ServerlessS3Ferry', () => {
 
     it('s3ferry:bucket:metadata runs syncMetadata', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'index.html' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
       s3Mock.on(CopyObjectCommand).resolves({});
 
       const logging = mockLogging();
@@ -1099,9 +1117,6 @@ describe('ServerlessS3Ferry', () => {
       >;
       expect(log['verbose']).toHaveBeenCalledWith(
         expect.stringContaining('Synced files to S3 buckets'),
-      );
-      expect(log['verbose']).toHaveBeenCalledWith(
-        expect.stringContaining('Synced bucket metadata'),
       );
       expect(log['verbose']).toHaveBeenCalledWith(
         expect.stringContaining('Updated bucket tags'),

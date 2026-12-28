@@ -24,6 +24,7 @@ The main session plans, delegates, verifies and decides. Delegate work that spli
 - Subagents that edit in parallel must not share files.
 - Verify findings in the code before reporting or fixing them.
 - Reviews: `/code-review medium` by default, `high` when the deletion path, credentials or public options change.
+- Delta reviews: `/code-review medium`, `high` when the fix touches deletion, credentials or what gets uploaded.
 
 ## Tests
 

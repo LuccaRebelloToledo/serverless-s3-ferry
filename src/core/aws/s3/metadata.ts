@@ -1,135 +1,103 @@
 import path from 'node:path';
-import type { ObjectCannedACL, S3Client } from '@aws-sdk/client-s3';
+import {
+  HeadObjectCommand,
+  type ObjectCannedACL,
+  type S3Client,
+} from '@aws-sdk/client-s3';
 import {
   createProgressTracker,
   DEFAULT_MAX_CONCURRENCY,
   type ErrorLogger,
-  encodeSpecialCharacters,
-  extractMetaParams,
-  type FileToSync,
   getLocalFiles,
-  ONLY_FOR_STAGE_KEY,
-  type ParamEntry,
+  MAX_COPY_SIZE,
+  type ParamMatcher,
   type Plugin,
   runLimited,
+  S3_CONFIG_HASH_METADATA_KEY,
+  S3_CONTENT_MD5_METADATA_KEY,
+  S3OperationError,
   toS3Path,
 } from '@shared';
-import mime from 'mime';
-import { Minimatch } from 'minimatch';
-import { copyObjectWithMetadata } from './copy';
+import { applyObjectOptions } from './copy';
+import { listAllObjects } from './list';
+import { createObjectOptionsResolver } from './object-options';
 
 interface SyncMetadataOptions {
   s3Client: S3Client;
   localDir: string;
   bucket: string;
-  bucketPrefix: string;
-  acl: ObjectCannedACL;
+  prefix: string;
+  acl?: ObjectCannedACL;
   defaultContentType?: string;
-  params: ParamEntry[];
+  params: ParamMatcher[];
   stage?: string;
   progress: Plugin.Progress;
   log?: ErrorLogger;
   localFiles?: string[];
 }
 
+/** Updates the options of files that are already in the bucket */
 export async function syncDirectoryMetadata(
   options: SyncMetadataOptions,
 ): Promise<void> {
-  const {
-    s3Client,
-    localDir,
-    bucket,
-    bucketPrefix,
-    acl,
-    defaultContentType,
-    params,
-    stage,
-    progress,
-    log,
-  } = options;
+  const { s3Client, localDir, bucket, prefix, progress, log } = options;
 
-  let normalizedPrefix = '';
-  if (bucketPrefix.length > 0) {
-    normalizedPrefix = bucketPrefix.replace(/\/?$/, '').replace(/^\/?/, '/');
-  }
-
-  const resolvedLocalDir = path.resolve(localDir);
-  const resolvedLocalDirPrefix = resolvedLocalDir + path.sep;
-
-  const fileMap = new Map<string, FileToSync>();
-  const ignored = new Set<string>();
   const files = options.localFiles ?? getLocalFiles({ dir: localDir, log });
+  const remoteObjects = await listAllObjects({ s3Client, bucket, prefix });
+  const remoteKeys = new Set(remoteObjects.map(({ Key }) => Key));
+  const resolveOptions = createObjectOptionsResolver(options);
 
-  for (const param of params) {
-    const glob = Object.keys(param)[0];
-    if (!glob) continue;
-
-    const matchParams = extractMetaParams(param);
-    const matcher = new Minimatch(`${resolvedLocalDir}${path.sep}${glob}`, {
-      matchBase: true,
-    });
-
-    const skipStage =
-      !!matchParams[ONLY_FOR_STAGE_KEY] &&
-      matchParams[ONLY_FOR_STAGE_KEY] !== stage;
-    delete matchParams[ONLY_FOR_STAGE_KEY];
-
-    for (const file of files) {
-      if (!matcher.match(file)) continue;
-      if (ignored.has(file)) continue;
-      if (skipStage) {
-        ignored.add(file);
-        fileMap.delete(file);
-        continue;
-      }
-      fileMap.set(file, { name: file, params: matchParams });
-    }
-  }
-
-  const filesToSync = Array.from(fileMap.values());
-
-  const bucketDir = `${bucket}${normalizedPrefix === '' ? '' : normalizedPrefix}/`;
+  const filesToSync = files.flatMap((file) => {
+    const relativePath = toS3Path(path.relative(localDir, file));
+    const key = `${prefix}${relativePath}`;
+    const objectOptions = resolveOptions(relativePath);
+    return objectOptions && remoteKeys.has(key) ? [{ key, objectOptions }] : [];
+  });
 
   const tracker = createProgressTracker({
     progressEntry: progress,
     buildMessage: (percent) =>
-      `${localDir}: sync bucket metadata to ${bucketDir} (${percent}%)`,
+      `${localDir}: sync bucket metadata to ${bucket}/${prefix} (${percent}%)`,
   });
-
   let completedOperations = 0;
-  const totalOperations = filesToSync.length;
 
-  await runLimited(filesToSync, DEFAULT_MAX_CONCURRENCY, async (file) => {
-    let contentType: string | undefined;
-    const detectedContentType = mime.getType(file.name);
-    if (detectedContentType !== null || defaultContentType) {
-      contentType = detectedContentType ?? defaultContentType;
-    }
+  await runLimited(
+    filesToSync,
+    DEFAULT_MAX_CONCURRENCY,
+    async ({ key, objectOptions }) => {
+      const head = await s3Client
+        .send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+        .catch((err: unknown) => {
+          // S3 sends no message with this error
+          throw new S3OperationError(
+            `Cannot read the metadata of ${bucket}/${key}. Check the s3:GetObject permission: ${(err as Error).name}`,
+            bucket,
+          );
+        });
 
-    const copySource = encodeSpecialCharacters(
-      toS3Path(file.name.replace(resolvedLocalDirPrefix, bucketDir)),
-    );
+      if (
+        head.Metadata?.[S3_CONFIG_HASH_METADATA_KEY] !==
+        objectOptions.configHash
+      ) {
+        if ((head.ContentLength ?? 0) > MAX_COPY_SIZE) {
+          throw new S3OperationError(
+            `Cannot update the metadata of ${bucket}/${key}, because S3 does not copy files larger than 5 GiB. Run a full sync to upload it again`,
+            bucket,
+          );
+        }
+        await applyObjectOptions({
+          s3Client,
+          bucket,
+          key,
+          options: objectOptions,
+          etag: head.ETag,
+          // The local file can be newer than the remote one
+          contentMD5: head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY],
+        });
+      }
 
-    const key = encodeSpecialCharacters(
-      toS3Path(
-        file.name.replace(
-          resolvedLocalDirPrefix,
-          normalizedPrefix ? `${normalizedPrefix.replace(/^\//, '')}/` : '',
-        ),
-      ),
-    );
-
-    await copyObjectWithMetadata({
-      s3Client,
-      bucket,
-      copySource,
-      key,
-      acl,
-      contentType,
-      extraParams: file.params,
-    });
-
-    completedOperations++;
-    tracker.update(completedOperations, totalOperations);
-  });
+      completedOperations++;
+      tracker.update(completedOperations, filesToSync.length);
+    },
+  );
 }

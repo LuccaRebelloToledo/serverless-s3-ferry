@@ -1,12 +1,11 @@
 import {
-  buildParamMatchers,
   ConfigValidationError,
-  extractMetaParams,
   getBucketConfigs,
   getCustomHooks,
   getEndpoint,
   getNoSync,
   parseBucketConfig,
+  type RawBucketConfig,
 } from '@shared';
 import { describe, expect, it } from 'vitest';
 
@@ -46,7 +45,7 @@ describe('parseBucketConfig', () => {
       localDir: '.',
     });
     expect(result.bucketPrefix).toBe('');
-    expect(result.acl).toBe('private');
+    expect(result.acl).toBeUndefined();
     expect(result.enabled).toBe(true);
     expect(result.deleteRemoved).toBe(true);
     expect(result.params).toEqual([]);
@@ -336,47 +335,90 @@ describe('parseBucketConfig', () => {
   });
 });
 
-describe('extractMetaParams', () => {
-  it('extracts params from config', () => {
-    const result = extractMetaParams({
-      '*.html': { CacheControl: 'max-age=300' },
-    });
-    expect(result).toEqual({ CacheControl: 'max-age=300' });
+describe('acl and params', () => {
+  const parse = (options: Record<string, unknown>) =>
+    parseBucketConfig({
+      bucketName: 'bucket-b',
+      localDir: '.',
+      ...options,
+    } as RawBucketConfig);
+
+  it('accepts only the ACL names of S3', () => {
+    expect(parse({ acl: 'public-read' }).acl).toBe('public-read');
+    expect(parse({ acl: null }).acl).toBeUndefined();
+    for (const acl of ['', 'public', 1]) {
+      expect(() => parse({ acl })).toThrow(/acl must be one of.*public-read/);
+    }
+    expect(() => parse({ params: [{ '*': { ACL: 'public' } }] })).toThrow(
+      /ACL in params must be one of/,
+    );
+    expect(() => parse({ params: [{ '*': { ACL: null } }] })).not.toThrow();
   });
 
-  it('merges multiple keys', () => {
-    const result = extractMetaParams({
-      '*.html': { CacheControl: 'max-age=300' },
-      '*.js': { ContentEncoding: 'gzip' },
-    });
-    expect(result).toEqual({
-      CacheControl: 'max-age=300',
-      ContentEncoding: 'gzip',
-    });
-  });
-});
-
-describe('buildParamMatchers', () => {
-  it('builds matchers with glob and params', () => {
-    const result = buildParamMatchers([
-      { '*.html': { CacheControl: 'max-age=300' } },
-      { '*.js': { ContentEncoding: 'gzip' } },
-    ]);
-    expect(result).toEqual([
-      { glob: '*.html', params: { CacheControl: 'max-age=300' } },
+  it('reads every pattern, also when an item has several', () => {
+    expect(
+      parse({
+        params: [
+          {
+            '*.html': { CacheControl: 'no-cache' },
+            '*.js': { ContentEncoding: 'gzip' },
+          },
+          { '*.css': null },
+          {},
+        ],
+      }).params,
+    ).toEqual([
+      { glob: '*.html', params: { CacheControl: 'no-cache' } },
       { glob: '*.js', params: { ContentEncoding: 'gzip' } },
+      { glob: '*.css', params: {} },
     ]);
   });
 
-  it('filters out entries with empty object (no glob key)', () => {
-    const result = buildParamMatchers([
-      { '*.html': { CacheControl: 'max-age=300' } },
-      {} as Record<string, never>,
-    ]);
-    expect(result).toEqual([
-      { glob: '*.html', params: { CacheControl: 'max-age=300' } },
+  it.each([
+    [{ '*.js': { CacheControl: 'no-cache' } }],
+    [['*.js']],
+    [[null]],
+    [[{ '*.js': 'no-cache' }]],
+    [[{ '*.js': ['no-cache'] }]],
+  ])('rejects params with the wrong shape: %j', (params) => {
+    expect(() => parse({ params })).toThrow('params must be a list');
+  });
+
+  // An empty variable would publish the file in every stage
+  it.each([[''], [1], [null], [['dev']]])(
+    'rejects OnlyForStage %j',
+    (OnlyForStage) => {
+      expect(() => parse({ params: [{ '*': { OnlyForStage } }] })).toThrow(
+        'OnlyForStage must be the name of a stage',
+      );
+    },
+  );
+
+  it('stores Metadata the way S3 returns it', () => {
+    const Metadata = { Owner: 'web', Version: 2 };
+
+    expect(parse({ params: [{ '*': { Metadata } }] }).params).toEqual([
+      { glob: '*', params: { Metadata: { owner: 'web', version: '2' } } },
     ]);
   });
+
+  it.each([['text'], [['a']], [{ a: null }], [{ a: { b: 'c' } }]])(
+    'rejects Metadata %j',
+    (Metadata) => {
+      expect(() => parse({ params: [{ '*': { Metadata } }] })).toThrow(
+        'Metadata must be a list of names and text values',
+      );
+    },
+  );
+
+  it.each(['Content-MD5', 's3-ferry-config'])(
+    'rejects the Metadata name %s, which the plugin uses',
+    (name) => {
+      expect(() =>
+        parse({ params: [{ '*': { Metadata: { [name]: 'x' } } }] }),
+      ).toThrow('is used by the plugin');
+    },
+  );
 });
 
 describe('getNoSync', () => {

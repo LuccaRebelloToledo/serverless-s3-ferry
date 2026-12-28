@@ -12,6 +12,7 @@ import {
   GetBucketLifecycleConfigurationCommand,
   GetBucketTaggingCommand,
   GetBucketVersioningCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutBucketLifecycleConfigurationCommand,
   PutBucketTaggingCommand,
@@ -93,7 +94,7 @@ describe('S3FerryCore', () => {
     );
   });
 
-  it('performFullSync caches local files across sync and metadata phases', async () => {
+  it('performFullSync applies params in the upload, without a second pass', async () => {
     fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'content');
 
     s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
@@ -121,7 +122,44 @@ describe('S3FerryCore', () => {
     expect(logging.log.verbose).toHaveBeenCalledWith(
       'Synced files to S3 buckets',
     );
-    expect(logging.log.verbose).toHaveBeenCalledWith('Synced bucket metadata');
+    expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(1);
+    expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
+    expect(
+      s3Mock.commandCalls(PutObjectCommand)[0]?.args[0].input.CacheControl,
+    ).toBe('max-age=60');
+  });
+
+  it('uses the stage of Serverless when --stage is not given', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'dev.txt'), 'content');
+    fs.writeFileSync(path.join(tmpDir, 'prod.txt'), 'content');
+    s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+    const { log, progress } = mockLogging();
+    const upload = async (stage?: string) => {
+      s3Mock.resetHistory();
+      await new S3FerryCore({
+        provider: mockProvider() as unknown as AwsProviderExtended,
+        rawConfig: [
+          {
+            bucketName: TEST_BUCKET,
+            localDir: '.',
+            params: [
+              { 'dev.txt': { OnlyForStage: 'dev' } },
+              { 'prod.txt': { OnlyForStage: 'prod' } },
+            ],
+          },
+        ],
+        servicePath: tmpDir,
+        log,
+        progress,
+        stage,
+      }).sync();
+      return s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input.Key);
+    };
+
+    expect(await upload()).toEqual(['dev.txt']);
+    expect(await upload('prod')).toEqual(['prod.txt']);
   });
 
   it('performFullSync logs error and returns when no bucket configs exist', async () => {
@@ -664,6 +702,10 @@ describe('S3FerryCore', () => {
       const logging = mockLogging();
       fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
       fs.symlinkSync('missing', path.join(tmpDir, 'broken'));
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'index.html' }] });
+      s3Mock.on(HeadObjectCommand).resolves({});
 
       await createCore(
         [
@@ -710,10 +752,6 @@ describe('S3FerryCore', () => {
         'app.js.map',
       ]);
       expect(uploadedKeys()).toEqual(['app.js']);
-      const copied = s3Mock
-        .commandCalls(CopyObjectCommand)
-        .map((call) => call.args[0].input.CopySource);
-      expect(copied).not.toContain(`${TEST_BUCKET}/app.js.map`);
     });
 
     it('resolves allowedLinkTargets from the service directory', async () => {
@@ -826,6 +864,11 @@ describe('S3FerryCore', () => {
       await core.performFullSync();
 
       expect(uploaded()).toEqual(['docs/guide.html', 'index.html']);
+
+      setRemote('index.html', 'docs/stale.html', 'docs/guide.html');
+      s3Mock.on(HeadObjectCommand).resolves({});
+      await core.syncMetadata();
+
       expect(
         s3Mock.commandCalls(CopyObjectCommand).map((c) => c.args[0].input.Key),
       ).toEqual(['index.html']);
@@ -1154,7 +1197,7 @@ describe('S3FerryCore', () => {
       expect(log.warning).not.toHaveBeenCalled();
     });
 
-    it('updates metadata and tags of the entries that synced', async () => {
+    it('uploads with params and updates tags of the entries that synced', async () => {
       setRemote();
       s3Mock
         .on(PutObjectCommand, { Bucket: 'broken' })
@@ -1172,9 +1215,11 @@ describe('S3FerryCore', () => {
         ]).core.performFullSync(),
       ).rejects.toThrow('AccessDenied');
 
-      const buckets = (command: typeof CopyObjectCommand) =>
-        s3Mock.commandCalls(command).map((call) => call.args[0].input.Bucket);
-      expect(buckets(CopyObjectCommand)).toEqual([TEST_BUCKET]);
+      expect(
+        s3Mock
+          .commandCalls(PutObjectCommand, { Bucket: TEST_BUCKET })
+          .map((call) => call.args[0].input.CacheControl),
+      ).toEqual(['no-cache']);
       expect(
         s3Mock
           .commandCalls(PutBucketTaggingCommand)

@@ -79,7 +79,6 @@ custom:
     - bucketName: my-other-site
       localDir: path/to/other-site
       deleteRemoved: true # optional, indicates whether sync deletes files no longer present in localDir. Defaults to 'true'
-      acl: public-read # optional
       defaultContentType: text/html # optional
       preCommand: npm run build # optional, runs before sync
       params: # optional
@@ -116,7 +115,6 @@ resources:
       Type: AWS::S3::Bucket
       Properties:
         BucketName: my-other-site
-        AccessControl: PublicRead
         WebsiteConfiguration:
           IndexDocument: index.html
           ErrorDocument: error.html
@@ -140,9 +138,9 @@ resources:
 | `allowedLinkTargets` | string[] | `[]` | Folders outside `localDir` that symbolic links may point to, relative to the service directory. See [Symbolic links](#symbolic-links) |
 | `bucketPrefix` | string | `''` | Folder in the bucket for uploaded files. `assets` and `assets/` are the same. Omit it to use the whole bucket |
 | `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir`. When `false`, `sls remove` keeps them too |
-| `acl` | string | `'private'` | S3 object ACL |
-| `defaultContentType` | string | — | Fallback MIME type |
-| `params` | array | `[]` | Per-file S3 params via glob patterns |
+| `acl` | string | — | [Canned ACL](https://docs.aws.amazon.com/AmazonS3/latest/userguide/acl-overview.html#canned-acl) of the files. Not sent by default. See [ACLs](#acls) |
+| `defaultContentType` | string | — | MIME type of files with an unknown extension |
+| `params` | array | `[]` | S3 options per file, by pattern. See [File options](#file-options) |
 | `bucketTags` | object | — | Tags to merge into the bucket |
 | `enabled` | boolean | `true` | Disable this sync rule when `false` |
 | `preCommand` | string | — | Shell command to run before sync, in the service directory. All commands run before any file is listed or uploaded. Different commands can't build the same `localDir` or one inside another |
@@ -169,7 +167,8 @@ To use this plugin, your AWS credentials must have the following permissions:
 
 ### S3 Permissions
 - `s3:PutObject` (also covers multipart upload operations: create, upload part, complete)
-- `s3:GetObject`
+- `s3:GetObject` (to check and update the options of files that did not change)
+- `s3:PutObjectAcl` (if `acl` or `ACL` is used)
 - `s3:ListBucket`
 - `s3:DeleteObject` (if `deleteRemoved` is true)
 - `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
@@ -195,10 +194,10 @@ Run `sls remove --nos3ferry` -- remove the stack without deleting S3 objects.
 Sync everything (files, metadata, and tags) on demand.
 
 ### `sls s3ferry:sync`
-Sync files only.
+Upload files, and update the options of the ones that did not change. Bucket tags are not updated.
 
 ### `sls s3ferry:metadata`
-Sync metadata only (ACL, Cache-Control, etc.).
+Update only the options (ACL, Cache-Control, etc.) of files that are already in the bucket.
 
 ### `sls s3ferry:tags`
 Sync bucket tags only.
@@ -356,9 +355,34 @@ Links that stay inside `localDir` are followed. A link that points outside stops
 
 `localDir` can be a link itself, and can be outside the service directory, as in `../../apps/web/dist`. Neither needs `allowedLinkTargets`.
 
+### File options
+
+`params` sets options of the [S3 upload](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html), such as `CacheControl`, `ContentType`, `Metadata` or `ACL`, for the files that match a pattern:
+
+```yaml
+params:
+  - '*.html': # any folder
+      CacheControl: 'no-cache'
+  - '/index.html': # only the root of localDir
+      CacheControl: 'no-store'
+  - 'img/**/*.jpg':
+      Metadata:
+        team: web
+```
+
+- A pattern without a slash matches in any folder. With a slash, it starts at `localDir`.
+- When several patterns match a file, their options are merged and the last one wins.
+- These options win over `acl`, `defaultContentType` and the detected content type.
+
+The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` keeps the tags that the objects already have.
+
+### ACLs
+
+New buckets have ACLs disabled and block public access, so S3 refuses `acl: public-read`. To publish a site, prefer a bucket policy or CloudFront. To use ACLs, enable them in the bucket with [Object Ownership](https://docs.aws.amazon.com/AmazonS3/latest/userguide/about-object-ownership.html).
+
 ### Stage-scoped file params
 
-Use the `OnlyForStage` param to upload a file only when a specific stage is active. This is useful for environment-specific configuration files:
+Use the `OnlyForStage` param to upload a file only when a specific stage is active. The stage comes from `--stage`, `provider.stage` or the Serverless default, `dev`. This is useful for environment-specific configuration files:
 
 ```yaml
 # Upload environment-specific files only to their respective stages

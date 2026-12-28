@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CopyObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import type { ParamEntry } from '@shared';
+import {
+  CopyObjectCommand,
+  HeadObjectCommand,
+  type HeadObjectCommandOutput,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { createTestS3Client, mockProgress, TEST_BUCKET } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -14,6 +20,7 @@ describe('syncDirectoryMetadata', () => {
 
   beforeEach(() => {
     s3Mock.reset();
+    s3Mock.on(CopyObjectCommand).resolves({});
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metadata-test-'));
   });
 
@@ -22,740 +29,165 @@ describe('syncDirectoryMetadata', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  describe('file matching and filtering', () => {
-    it('matches files with simple glob patterns', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>test</h1>');
-      fs.writeFileSync(path.join(tmpDir, 'style.css'), 'body{}');
+  function write(...files: string[]): void {
+    for (const file of files) {
+      const fullPath = path.join(tmpDir, file);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, file);
+    }
+  }
 
-      s3Mock.on(CopyObjectCommand).resolves({});
+  function setRemote(
+    objects: Record<string, Partial<HeadObjectCommandOutput>>,
+  ) {
+    s3Mock
+      .on(ListObjectsV2Command)
+      .resolves({ Contents: Object.keys(objects).map((Key) => ({ Key })) });
+    for (const [Key, head] of Object.entries(objects)) {
+      s3Mock.on(HeadObjectCommand, { Key }).resolves(head);
+    }
+  }
 
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*.html': { CacheControl: 'max-age=3600' } }],
-        progress: mockProgress(),
-      });
+  const NO_CACHE = [{ glob: '*', params: { CacheControl: 'no-cache' } }];
 
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(1);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('index.html');
-      expect(call.args[0].input.CacheControl).toBe('max-age=3600');
+  function sync(
+    overrides: Partial<Parameters<typeof syncDirectoryMetadata>[0]> = {},
+  ) {
+    return syncDirectoryMetadata({
+      s3Client: createTestS3Client(),
+      localDir: tmpDir,
+      bucket: TEST_BUCKET,
+      prefix: '',
+      params: NO_CACHE,
+      progress: mockProgress(),
+      ...overrides,
     });
+  }
 
-    it('matches files with directory patterns', async () => {
-      fs.mkdirSync(path.join(tmpDir, 'assets', 'images'), { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, 'assets', 'images', 'logo.png'),
-        'img',
-      );
-      fs.writeFileSync(path.join(tmpDir, 'assets', 'style.css'), 'css');
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'html');
+  const copies = () =>
+    s3Mock.commandCalls(CopyObjectCommand).map((call) => call.args[0].input);
+  const copiedKeys = () =>
+    copies()
+      .map(({ Key }) => Key)
+      .sort();
 
-      s3Mock.on(CopyObjectCommand).resolves({});
+  it('updates files under the prefix, in any folder', async () => {
+    write('index.html', 'a/b/file name.txt');
+    setRemote({ 'static/index.html': {}, 'static/a/b/file name.txt': {} });
 
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ 'assets/**/*': { CacheControl: 'max-age=86400' } }],
-        progress: mockProgress(),
-      });
+    await sync({ prefix: 'static/' });
 
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(2); // logo.png and style.css
-      const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toEqual(['assets/images/logo.png', 'assets/style.css']);
-    });
-
-    it('applies last matching pattern when multiple patterns overlap', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>test</h1>');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [
-          { '*.html': { CacheControl: 'max-age=300' } },
-          { 'index.html': { CacheControl: 'max-age=600' } },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.CacheControl).toBe('max-age=600');
-    });
-
-    it('handles pattern priority with later patterns overriding earlier ones', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [
-          { '*': { CacheControl: 'max-age=100' } },
-          { '*.txt': { CacheControl: 'max-age=200' } },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      // Later pattern completely replaces earlier one
-      expect(call.args[0].input.CacheControl).toBe('max-age=200');
+    expect(copiedKeys()).toEqual([
+      'static/a/b/file name.txt',
+      'static/index.html',
+    ]);
+    expect(copies()[0]).toMatchObject({
+      Bucket: TEST_BUCKET,
+      CacheControl: 'no-cache',
     });
   });
 
-  describe('stage filtering', () => {
-    it('includes files matching current stage', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'prod.js'), 'code');
-      fs.writeFileSync(path.join(tmpDir, 'all.js'), 'code');
+  it('copies nothing the second time', async () => {
+    write('index.html');
+    setRemote({ 'index.html': {} });
+    await sync();
+    const Metadata = copies()[0]?.Metadata;
+    s3Mock.resetHistory();
+    setRemote({ 'index.html': { Metadata } });
 
-      s3Mock.on(CopyObjectCommand).resolves({});
+    await sync();
 
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        stage: 'production',
-        params: [
-          { 'prod.js': { OnlyForStage: 'production' } },
-          { 'all.js': {} },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(2);
-      const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toEqual(['all.js', 'prod.js']);
-    });
-
-    it('excludes files not matching current stage', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'dev.js'), 'code');
-      fs.writeFileSync(path.join(tmpDir, 'prod.js'), 'code');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        stage: 'production',
-        params: [
-          { 'dev.js': { OnlyForStage: 'development' } },
-          { 'prod.js': { OnlyForStage: 'production' } },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(1);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('prod.js');
-    });
-
-    it('handles undefined stage', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.js'), 'code');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ 'file.js': { OnlyForStage: 'production' } }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(0);
-    });
-
-    it('removes OnlyForStage from final parameters', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.js'), 'code');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        stage: 'production',
-        params: [
-          {
-            'file.js': {
-              OnlyForStage: 'production',
-              CacheControl: 'max-age=300',
-            },
-          },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.CacheControl).toBe('max-age=300');
-    });
-
-    it('skips file excluded by OnlyForStage in first pattern but matches later pattern', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'config.js'), 'code');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        stage: 'development',
-        params: [
-          { '*.js': { OnlyForStage: 'production' } },
-          { 'config.js': { CacheControl: 'max-age=3600' } },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      // File matches first pattern with OnlyForStage=production, but env is development
-      // So it's ignored and won't match the second pattern either
-      expect(calls).toHaveLength(0);
-    });
+    expect(copies()).toEqual([]);
   });
 
-  describe('content-type detection', () => {
-    it('detects content type from file extension', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>test</h1>');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*.html': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.ContentType).toBe('text/html');
+  it('removes options that are no longer configured', async () => {
+    write('index.html', 'never-configured.html');
+    setRemote({
+      'index.html': { Metadata: { 's3-ferry-config': 'old' } },
+      'never-configured.html': {},
     });
 
-    it('uses default content type for unknown extensions', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'data.unknownext'), 'stuff');
+    await sync({ params: [] });
 
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        defaultContentType: 'application/octet-stream',
-        params: [{ '*.unknownext': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.ContentType).toBe('application/octet-stream');
-    });
-
-    it('handles undefined content type when no detection and no default', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'data.unknown123'), 'stuff');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*.unknown123': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.ContentType).toBeUndefined();
-    });
+    expect(copiedKeys()).toEqual(['index.html']);
+    expect(copies()[0]?.Metadata).toEqual({});
   });
 
-  describe('path construction', () => {
-    it('constructs correct S3 keys without prefix', async () => {
-      fs.mkdirSync(path.join(tmpDir, 'assets'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'html');
-      fs.writeFileSync(path.join(tmpDir, 'assets', 'style.css'), 'css');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }, { 'assets/*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toEqual(['assets/style.css', 'index.html']);
+  it('keeps the content hash of the remote file', async () => {
+    write('video.bin');
+    setRemote({
+      'video.bin': { ETag: '"a-2"', Metadata: { 'content-md5': '"remote"' } },
     });
 
-    it('constructs correct S3 keys with prefix', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+    await sync();
 
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: 'static/',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('static/file.txt');
-    });
-
-    it('normalizes bucket prefix with leading slash', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '/static/',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('static/file.txt');
-    });
-
-    it('constructs copySource paths correctly', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      const copySource = call.args[0].input.CopySource;
-      expect(copySource).toContain(TEST_BUCKET);
-      expect(copySource).toContain('file.txt');
-    });
-
-    it('encodes special characters in paths', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file with spaces.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      const key = call.args[0].input.Key;
-      expect(key).toContain('%20');
-    });
+    expect(copies()[0]?.Metadata?.['content-md5']).toBe('"remote"');
+    expect(copies()[0]?.CopySourceIfMatch).toBe('"a-2"');
   });
 
-  describe('parameter merging', () => {
-    it('uses last matching pattern when multiple patterns match same file', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'html');
+  it('ignores files that are not in the bucket and files of other stages', async () => {
+    write('index.html', 'new.html', 'prod.html');
+    setRemote({ 'index.html': {}, 'prod.html': {} });
 
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [
-          { '*.html': { CacheControl: 'max-age=3600' } },
-          { 'index.html': { CacheControl: 'max-age=7200' } },
-        ],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      // Later pattern (index.html) replaces earlier pattern (*.html)
-      expect(call.args[0].input.CacheControl).toBe('max-age=7200');
+    await sync({
+      stage: 'dev',
+      params: [
+        ...NO_CACHE,
+        { glob: 'prod.html', params: { OnlyForStage: 'prod' } },
+      ],
     });
 
-    it('handles empty params', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(1);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Bucket).toBe(TEST_BUCKET);
-    });
+    expect(copiedKeys()).toEqual(['index.html']);
+    expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(0);
   });
 
-  describe('concurrency control', () => {
-    it('respects limit of 5 concurrent operations', async () => {
-      const fileCount = 12;
-      for (let i = 0; i < fileCount; i++) {
-        fs.writeFileSync(path.join(tmpDir, `file${i}.txt`), 'data');
-      }
+  it('explains when a file is too large to copy', async () => {
+    write('video.bin');
+    setRemote({ 'video.bin': { ContentLength: 5 * 1024 ** 3 + 1 } });
 
-      let activeCount = 0;
-      let maxActive = 0;
-
-      s3Mock.on(CopyObjectCommand).callsFake(async () => {
-        activeCount++;
-        maxActive = Math.max(maxActive, activeCount);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        activeCount--;
-        return {};
-      });
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(fileCount);
-      expect(maxActive).toBeLessThanOrEqual(5);
-    });
-
-    it('processes all files despite concurrency limit', async () => {
-      const fileCount = 10;
-      for (let i = 0; i < fileCount; i++) {
-        fs.writeFileSync(path.join(tmpDir, `file${i}.txt`), 'data');
-      }
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(fileCount);
-    });
+    await expect(sync()).rejects.toThrow(/video\.bin.*larger than 5 GiB/);
+    expect(copies()).toEqual([]);
   });
 
-  describe('ignored files', () => {
-    it('ignores .DS_Store files', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'html');
-      fs.writeFileSync(path.join(tmpDir, '.DS_Store'), 'junk');
+  it('explains when a file cannot be read', async () => {
+    write('index.html');
+    setRemote({ 'index.html': {} });
+    s3Mock.on(HeadObjectCommand).rejects(new Error('UnknownError'));
 
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(1);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('index.html');
-    });
-
-    it('processes other hidden files with matching glob patterns', async () => {
-      fs.writeFileSync(path.join(tmpDir, '.gitignore'), 'ignored');
-      fs.writeFileSync(path.join(tmpDir, '.htaccess'), 'rules');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '.*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(2);
-      const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toContain('.htaccess');
-      expect(keys).toContain('.gitignore');
-    });
+    await expect(sync()).rejects.toThrow(/index\.html.*s3:GetObject/);
   });
 
-  describe('progress reporting', () => {
-    it('updates progress on completion with 100 percent', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      const mockProgressLogger = mockProgress();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgressLogger,
-      });
-
-      expect(mockProgressLogger.update).toHaveBeenCalledWith(
-        expect.stringContaining('100%'),
-      );
+  it('runs at most 5 operations at a time', async () => {
+    const files = Array.from({ length: 12 }, (_, i) => `file${i}.txt`);
+    write(...files);
+    setRemote(Object.fromEntries(files.map((file) => [file, {}])));
+    let active = 0;
+    let maxActive = 0;
+    s3Mock.on(CopyObjectCommand).callsFake(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active--;
+      return {};
     });
 
-    it('does not report progress for empty directory', async () => {
-      s3Mock.on(CopyObjectCommand).resolves({});
+    await sync();
 
-      const client = createTestS3Client();
-      const mockProgressLogger = mockProgress();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgressLogger,
-      });
-
-      expect(mockProgressLogger.update).not.toHaveBeenCalled();
-    });
+    expect(copies()).toHaveLength(files.length);
+    expect(maxActive).toBeLessThanOrEqual(5);
   });
 
-  describe('edge cases', () => {
-    it('skips param entries with no glob key', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+  it('reports progress only when there are files', async () => {
+    setRemote({});
+    const progress = mockProgress();
+    await sync({ progress });
+    expect(progress.update).not.toHaveBeenCalled();
 
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{} as ParamEntry],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(0);
-    });
-
-    it('handles empty directory', async () => {
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(0);
-    });
-
-    it('handles directory with only ignored files', async () => {
-      fs.writeFileSync(path.join(tmpDir, '.DS_Store'), 'junk');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(0);
-    });
-
-    it('handles deeply nested files', async () => {
-      fs.mkdirSync(path.join(tmpDir, 'a', 'b', 'c', 'd'), { recursive: true });
-      fs.writeFileSync(
-        path.join(tmpDir, 'a', 'b', 'c', 'd', 'deep.txt'),
-        'data',
-      );
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '**/*': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(1);
-      const call = calls[0];
-      if (!call) throw new Error('Expected CopyObjectCommand call');
-      expect(call.args[0].input.Key).toBe('a/b/c/d/deep.txt');
-    });
-
-    it('handles files with same name in different directories', async () => {
-      fs.mkdirSync(path.join(tmpDir, 'dir1'), { recursive: true });
-      fs.mkdirSync(path.join(tmpDir, 'dir2'), { recursive: true });
-      fs.writeFileSync(path.join(tmpDir, 'dir1', 'file.txt'), 'data1');
-      fs.writeFileSync(path.join(tmpDir, 'dir2', 'file.txt'), 'data2');
-
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const client = createTestS3Client();
-      await syncDirectoryMetadata({
-        s3Client: client,
-        localDir: tmpDir,
-        bucket: TEST_BUCKET,
-        bucketPrefix: '',
-        acl: 'private',
-        params: [{ '**/*.txt': {} }],
-        progress: mockProgress(),
-      });
-
-      const calls = s3Mock.commandCalls(CopyObjectCommand);
-      expect(calls).toHaveLength(2);
-      const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toEqual(['dir1/file.txt', 'dir2/file.txt']);
-    });
+    write('index.html');
+    setRemote({ 'index.html': {} });
+    await sync({ progress });
+    expect(progress.update).toHaveBeenCalledWith(
+      expect.stringContaining('100%'),
+    );
   });
 });

@@ -4,6 +4,7 @@ export * from './delete';
 export * from './lifecycle';
 export * from './list';
 export * from './metadata';
+export * from './object-options';
 export * from './tags';
 export * from './upload';
 export * from './versioning';

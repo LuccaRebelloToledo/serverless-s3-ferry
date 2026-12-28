@@ -11,6 +11,7 @@ import {
   CreateBucketCommand,
   GetBucketLifecycleConfigurationCommand,
   GetBucketTaggingCommand,
+  GetObjectAclCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
@@ -78,6 +79,7 @@ describe('compiled plugin against a local S3 server', () => {
       cachedCredentials: null,
       naming: { getStackName: () => STACK },
       getRegion: () => 'us-east-1',
+      getStage: () => 'dev',
       getCredentials: async () => ({
         accessKeyId: 'framework',
         secretAccessKey: 'framework',
@@ -316,6 +318,89 @@ describe('compiled plugin against a local S3 server', () => {
     expect(page.CacheControl).toBe('no-cache');
     expect(page.ContentType).toBe('text/html');
     expect((await head('app.js')).CacheControl).toBeUndefined();
+  });
+
+  it('changes acl and params of unchanged files once, and undoes them', async () => {
+    const name = 'fotos/verão 1+2.jpg';
+    write(`dist/${name}`);
+    const entry = { bucketName: BUCKET, localDir: 'dist' };
+    const isPublic = async () => {
+      const { Grants = [] } = await s3.send(
+        new GetObjectAclCommand({ Bucket: BUCKET, Key: name }),
+      );
+      return Grants.some(({ Grantee }) => Grantee?.URI?.endsWith('AllUsers'));
+    };
+    await deploy([entry]);
+    expect(await isPublic()).toBe(false);
+
+    const config = [
+      {
+        ...entry,
+        acl: 'public-read',
+        params: [{ '*.jpg': { ContentType: 'image/custom' } }],
+      },
+    ];
+    await deploy(config);
+    const updated = await head(name);
+    expect(await isPublic()).toBe(true);
+    expect(updated.ContentType).toBe('image/custom');
+
+    // Only a new copy would restore the metadata this object lacks
+    const { ['content-md5']: _, ...Metadata } = updated.Metadata ?? {};
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: name,
+        Body: `dist/${name}`,
+        Metadata,
+      }),
+    );
+    await deploy(config);
+    expect((await head(name)).Metadata).toEqual(Metadata);
+
+    await deploy([entry]);
+    expect(await isPublic()).toBe(false);
+    expect((await head(name)).ContentType).toBe('image/jpeg');
+    expect(await remoteKeys()).toEqual([name]);
+  });
+
+  it('keeps recognizing large files after their params change', async () => {
+    write('dist/video.bin', Buffer.alloc(6 * 1024 * 1024, 7));
+    const entry = {
+      bucketName: BUCKET,
+      localDir: 'dist',
+      multipartThreshold: 5 * 1024 * 1024,
+      partSize: 5 * 1024 * 1024,
+    };
+    const params = [{ '*.bin': { CacheControl: 'no-cache' } }];
+    await deploy([entry]);
+    const before = await head('video.bin');
+
+    await runHook('s3ferry:metadata', [{ ...entry, params }]);
+
+    const after = await head('video.bin');
+    expect(after.CacheControl).toBe('no-cache');
+    expect(after.Metadata?.['content-md5']).toBe(
+      before.Metadata?.['content-md5'],
+    );
+  });
+
+  it('uses the stage of the service for OnlyForStage', async () => {
+    write('dist/dev.json');
+    write('dist/prod.json');
+
+    await deploy([
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        params: [
+          { 'dev.json': { OnlyForStage: 'dev' } },
+          { 'prod.json': { OnlyForStage: 'prod' } },
+        ],
+      },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['dev.json']);
   });
 
   it('uploads large files in parts and recognizes them on the next deploy', async () => {
