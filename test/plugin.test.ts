@@ -147,6 +147,21 @@ describe('compiled plugin against a local S3 server', () => {
     ]);
   });
 
+  it('keeps every object when a variable in the prefix is empty', async () => {
+    write('dist/index.html');
+    await putRemote('index.html', 'uploads/tenant/a.txt');
+
+    for (const bucketPrefix of ['/', 'uploads//']) {
+      const config = [{ bucketName: BUCKET, localDir: 'dist', bucketPrefix }];
+      await expect(deploy(config)).rejects.toThrow('bucketPrefix');
+      await expect(runHook('before:remove:remove', config)).rejects.toThrow(
+        'bucketPrefix',
+      );
+    }
+
+    expect(await remoteKeys()).toEqual(['index.html', 'uploads/tenant/a.txt']);
+  });
+
   it('uploads what preCommand builds and deletes only what it no longer builds', async () => {
     await putRemote('index.html', 'old.js');
 

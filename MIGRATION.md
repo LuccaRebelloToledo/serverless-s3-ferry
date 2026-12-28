@@ -10,7 +10,9 @@ Node.js 24 or later.
 
 `bucketPrefix: assets` now means `assets/`. Before, files were uploaded as `assetsindex.html`, and syncing could delete objects in other folders that start with the same text, such as `assets-backup/`.
 
-If your prefix already ends with `/`, nothing changes. Otherwise:
+A prefix that starts with `/` or contains `//` is now an error. It usually means that a variable is empty, as in `uploads/${param:tenant, ''}/`. To use the whole bucket, omit `bucketPrefix`.
+
+Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
 1. Deploy. Files are uploaded to `assets/`.
 2. Update the URLs that point to the old names.
@@ -27,6 +29,6 @@ A disabled entry no longer updates metadata or bucket tags, and its `bucketNameK
 ## `preCommand`
 
 - It runs in the service directory instead of the directory where you typed the command.
-- It is stopped after 10 minutes instead of 2. Change the limit with `preCommandTimeout`, in seconds.
+- The sync fails if it takes more than 10 minutes, instead of 2. Change the limit with `preCommandTimeout`, in seconds. Processes that the command started can keep running after that.
 - Different commands that build the same `localDir`, or one inside another, are an error. Only the last build would be left, and it would be published to every bucket. Use separate directories, or one command that builds everything.
 - Error messages no longer show the command, because it can contain secrets.

@@ -11,7 +11,9 @@ export function isSameOrNested(first: string, second: string): boolean {
 }
 
 function isInside(parent: string, child: string): boolean {
-  return `${child}${path.sep}`.startsWith(`${parent}${path.sep}`);
+  const relative = path.relative(parent, child);
+  // Absolute when the paths are on different Windows drives
+  return relative.split(path.sep)[0] !== '..' && !path.isAbsolute(relative);
 }
 
 /**

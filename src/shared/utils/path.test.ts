@@ -1,6 +1,22 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { encodeSpecialCharacters, toS3Path } from './path';
+import { encodeSpecialCharacters, isSameOrNested, toS3Path } from './path';
+
+describe('isSameOrNested', () => {
+  it.each([
+    ['/app/dist', '/app/dist', true],
+    ['/app/dist', '/app/dist/admin', true],
+    ['/app/dist/admin', '/app/dist', true],
+    ['/', '/dist', true],
+    ['/app/dist', '/app/dist-admin', false],
+    ['/app/dist', '/app/..dist', false],
+    ['/app/dist', '/app/dist/..admin', true],
+  ])('compares %s and %s', (first, second, expected) => {
+    expect(isSameOrNested(path.resolve(first), path.resolve(second))).toBe(
+      expected,
+    );
+  });
+});
 
 describe('toS3Path', () => {
   it('replaces path.sep with forward slashes', () => {

@@ -136,7 +136,7 @@ resources:
 | `bucketName` | string | — | Target S3 bucket name (required unless `bucketNameKey`) |
 | `bucketNameKey` | string | — | CloudFormation output key resolving to bucket name |
 | `localDir` | string | — | Local directory to sync (required). Must exist when `deleteRemoved` is `true`, except offline |
-| `bucketPrefix` | string | `''` | Folder in the bucket for uploaded files. `assets` and `assets/` are the same |
+| `bucketPrefix` | string | `''` | Folder in the bucket for uploaded files. `assets` and `assets/` are the same. Omit it to use the whole bucket |
 | `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir` |
 | `acl` | string | `'private'` | S3 object ACL |
 | `defaultContentType` | string | — | Fallback MIME type |
@@ -144,7 +144,7 @@ resources:
 | `bucketTags` | object | — | Tags to merge into the bucket |
 | `enabled` | boolean | `true` | Disable this sync rule when `false` |
 | `preCommand` | string | — | Shell command to run before sync, in the service directory. All commands run before any file is listed or uploaded. Different commands can't build the same `localDir` or one inside another |
-| `preCommandTimeout` | number | `600` | Seconds after which `preCommand` is stopped and the sync fails |
+| `preCommandTimeout` | number | `600` | Seconds after which the sync stops waiting for `preCommand` and fails |
 | `multipartThreshold` | number | `104857600` | File size in bytes above which streaming multipart upload is used (100 MB). Set to `0` to always use multipart. Must be >= 0 |
 | `partSize` | number | `16777216` | Size of each part in bytes for multipart upload (16 MB). Min: 5 MiB, Max: 5 GiB |
 | `queueSize` | number | `4` | Number of concurrent part uploads per file. Min: 1 |

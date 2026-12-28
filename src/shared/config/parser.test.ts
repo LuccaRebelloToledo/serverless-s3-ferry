@@ -235,18 +235,32 @@ describe('parseBucketConfig', () => {
   it.each([
     ['assets', 'assets/'],
     ['assets/', 'assets/'],
-    ['/assets/js', 'assets/js/'],
-    ['assets//', 'assets/'],
-    ['/', ''],
+    ['assets/js', 'assets/js/'],
     ['', ''],
+    [null, ''],
+    [2024, '2024/'],
   ])('normalizes bucketPrefix %j to %j', (bucketPrefix, expected) => {
     const result = parseBucketConfig({
       bucketName: 'bucket-b',
       localDir: '.',
-      bucketPrefix,
+      bucketPrefix: bucketPrefix as string,
     });
     expect(result.bucketPrefix).toBe(expected);
   });
+
+  // An empty variable in the middle of a prefix must not widen what is deleted
+  it.each(['/', '//', '/assets/', 'uploads//', 'uploads//js'])(
+    'rejects bucketPrefix %j',
+    (bucketPrefix) => {
+      expect(() =>
+        parseBucketConfig({
+          bucketName: 'bucket-b',
+          localDir: '.',
+          bucketPrefix,
+        }),
+      ).toThrow(`bucketPrefix '${bucketPrefix}' has an empty folder name`);
+    },
+  );
 
   // Values from `--param` and `${env:}` are always strings
   it.each([
