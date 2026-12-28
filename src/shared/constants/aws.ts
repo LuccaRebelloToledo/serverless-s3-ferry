@@ -20,6 +20,8 @@ export const S3_NO_SUCH_LIFECYCLE_CONFIGURATION =
   'NoSuchLifecycleConfiguration';
 
 // AWS SDK Configurations
+// The SDK refreshes credentials 5 minutes before they expire
+export const CREDENTIALS_LIFETIME_MS = 15 * 60 * 1000;
 export const AWS_RETRY_MODE_ADAPTIVE = 'adaptive';
 export const AWS_MAX_ATTEMPTS_DEFAULT = 5;
 

@@ -176,29 +176,57 @@ describe('S3FerryCore', () => {
       expect(deletedKeys()).toEqual(['removed.js']);
     });
 
-    it('lists again when preCommand changes a directory another entry already listed', async () => {
+    it('runs every preCommand before listing the files of any entry', async () => {
       fs.mkdirSync(path.join(tmpDir, 'dist'));
       fs.writeFileSync(path.join(tmpDir, 'dist', 'index.html'), 'content');
       const core = createCore([
-        { bucketName: 'first-bucket', localDir: 'dist' },
+        {
+          bucketName: 'first-bucket',
+          localDir: 'dist',
+          params: [{ '*.js': { CacheControl: 'no-cache' } }],
+        },
         {
           bucketName: TEST_BUCKET,
           localDir: 'dist',
-          preCommand: `echo new > "${tmpDir}/dist/added.js"`,
+          preCommand: `echo new > "${tmpDir}/dist/removed.js"`,
         },
       ]);
 
       await core.performFullSync();
 
-      expect(uploadedKeys().sort()).toEqual(['added.js', 'index.html']);
+      const allFiles = ['index.html', 'removed.js'];
+      expect(uploadedKeys('first-bucket').sort()).toEqual(allFiles);
+      expect(uploadedKeys().sort()).toEqual(allFiles);
+      expect(deletedKeys()).toEqual([]);
     });
 
-    it('rejects without uploading or deleting when localDir does not exist', async () => {
-      const core = createCore([{ bucketName: TEST_BUCKET, localDir: 'typo' }]);
+    it.each([
+      ['does not exist', () => {}],
+      ['is a file', (dir: string) => fs.writeFileSync(dir, 'content')],
+      ['cannot be traversed', (dir: string) => fs.mkdirSync(dir, 0o444)],
+    ])(
+      'rejects before calling S3 for any bucket when a localDir %s',
+      async (_, setup) => {
+        fs.mkdirSync(path.join(tmpDir, 'dist'));
+        setup(path.join(tmpDir, 'broken'));
+        const core = createCore([
+          { bucketName: 'first-bucket', localDir: 'dist' },
+          { bucketName: TEST_BUCKET, localDir: 'broken' },
+        ]);
 
-      await expect(core.sync()).rejects.toThrow(ConfigValidationError);
+        await expect(core.sync()).rejects.toThrow(ConfigValidationError);
 
-      expect(uploadedKeys()).toEqual([]);
+        expect(s3Mock.calls()).toHaveLength(0);
+      },
+    );
+
+    it('does not reject a missing localDir when deleteRemoved is false', async () => {
+      const core = createCore([
+        { bucketName: TEST_BUCKET, localDir: 'optional', deleteRemoved: false },
+      ]);
+
+      await expect(core.sync()).resolves.toBeUndefined();
+
       expect(deletedKeys()).toEqual([]);
     });
 

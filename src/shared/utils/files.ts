@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ConfigValidationError, type ErrorLogger } from '@shared';
+import type { ErrorLogger } from '@shared';
 
 interface GetLocalFilesOptions {
   dir: string;
@@ -9,21 +9,14 @@ interface GetLocalFilesOptions {
 
 export function getLocalFiles(options: GetLocalFilesOptions): string[] {
   const { dir, log } = options;
-  // An empty list would make deleteRemoved delete every remote object
-  if (!isReadableDirectory(dir)) {
-    throw new ConfigValidationError(
-      `Invalid custom.s3Ferry: localDir '${dir}' does not exist or is not a readable directory`,
-    );
-  }
-
   const files: string[] = [];
   collectFiles({ dir, files, log });
   return files;
 }
 
-function isReadableDirectory(dir: string): boolean {
+export function isReadableDirectory(dir: string): boolean {
   try {
-    fs.accessSync(dir, fs.constants.R_OK);
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.X_OK);
     return fs.statSync(dir).isDirectory();
   } catch {
     return false;
@@ -38,6 +31,12 @@ interface CollectFilesOptions {
 
 function collectFiles(options: CollectFilesOptions): void {
   const { dir, files, log } = options;
+  try {
+    fs.accessSync(dir, fs.constants.R_OK);
+  } catch {
+    log?.error(`The directory ${dir} does not exist.`);
+    return;
+  }
 
   for (const file of fs.readdirSync(dir)) {
     const fullPath = path.join(dir, file);

@@ -13,6 +13,7 @@ import { getAwsOptions } from './credentials';
 describe('getAwsOptions', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   it('uses cachedCredentials when complete', () => {
@@ -59,6 +60,28 @@ describe('getAwsOptions', () => {
     ]) {
       expect(await client.config.credentials()).toMatchObject(expected);
     }
+  });
+
+  it('asks Serverless again before temporary credentials get old', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const getCredentials = vi.fn(async () => ({
+      accessKeyId: TEST_ACCESS_KEY,
+      secretAccessKey: TEST_SECRET_KEY,
+      sessionToken: 'ST',
+    }));
+    const client = new S3Client(
+      getAwsOptions(
+        mockProvider({ getCredentials }) as unknown as AwsProviderExtended,
+      ),
+    );
+
+    await client.config.credentials();
+    await client.config.credentials();
+    expect(getCredentials).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(15 * 60 * 1000);
+    await client.config.credentials();
+    expect(getCredentials).toHaveBeenCalledTimes(2);
   });
 
   it('uses nested credentials when cachedCredentials is incomplete', async () => {

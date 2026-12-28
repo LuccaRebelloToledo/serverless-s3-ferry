@@ -1,6 +1,7 @@
 import {
   type AwsCredentials,
   type AwsProviderExtended,
+  CREDENTIALS_LIFETIME_MS,
   DEFAULT_REGION,
   S3FerryError,
 } from '@shared';
@@ -43,5 +44,14 @@ async function resolveCredentials(
     );
   }
 
-  return { accessKeyId, secretAccessKey, sessionToken };
+  return {
+    accessKeyId,
+    secretAccessKey,
+    sessionToken,
+    // Serverless omits the expiration. Without one the SDK never asks again,
+    // and a sync that outlives the session fails
+    ...(sessionToken && {
+      expiration: new Date(Date.now() + CREDENTIALS_LIFETIME_MS),
+    }),
+  };
 }
