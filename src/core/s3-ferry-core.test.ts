@@ -597,6 +597,19 @@ describe('S3FerryCore', () => {
       );
     });
 
+    it('keeps the remote copy of a hidden link stored in another Unicode form', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.writeFileSync(path.join(tmpDir, '.env'), 'content');
+      fs.symlinkSync('.env', path.join(tmpDir, 'relato\u0301rio.txt'));
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: [{ Key: 'relat\u00f3rio.txt', ETag: '"old"' }],
+      });
+
+      await createCore([{ bucketName: TEST_BUCKET, localDir: '.' }]).sync();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
     it('warns about files hidden by a link even when the bucket is empty', async () => {
       const logging = mockLogging();
       fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');

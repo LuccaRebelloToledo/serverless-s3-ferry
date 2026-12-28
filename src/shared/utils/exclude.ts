@@ -73,7 +73,8 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
 export function createOutsideExcludeMatcher(
   patterns: string[],
 ): ExcludeMatcher {
+  // `**/name` has no folder path: it means any folder, like `name`
   return createExcludeMatcher(
-    patterns.filter((pattern) => /^[^/]+\/?$/.test(pattern)),
+    patterns.filter((pattern) => /^!?(\*\*\/)?[^/]+\/?$/.test(pattern)),
   );
 }

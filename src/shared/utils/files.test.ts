@@ -232,31 +232,27 @@ describe('local files', () => {
 
     const { files, hidden } = scan({
       allowedLinkTargets: [path.join(root, 'shared')],
-      exclude: ['*.pem', '!.env.*', '.env.production'],
+      exclude: ['**/*.pem', '!.env.*', '.env.production'],
     });
 
     expect(files).toEqual(['example.txt']);
     expect(hidden.sort()).toEqual(['config.txt', 'data.txt']);
   });
 
-  // Names are listed in order, so the second link is seen before or after
-  it.each(['a-link', 'z-link'])(
-    'hides an excluded folder reached through a second link named %s',
-    (name) => {
-      write('packages/ui/private/key.txt');
-      write('packages/ui/logo.svg');
-      link('../packages/ui', 'ui');
-      link('ui/private', name);
+  it('applies an exclusion under one link only to that link', () => {
+    write('dist/v2/app.js');
+    write('dist/v2/app.js.map');
+    link('v2', 'latest');
+    link('v2', 'stable');
 
-      const { files, hidden } = scan({
-        allowedLinkTargets: [path.join(root, 'packages')],
-        exclude: ['/ui/private/'],
-      });
-
-      expect(files).toEqual(['ui/logo.svg']);
-      expect(hidden).toEqual([`${name}/key.txt`]);
-    },
-  );
+    expect(scan({ exclude: ['/latest/*.map'] }).files).toEqual([
+      'latest/app.js',
+      'stable/app.js',
+      'stable/app.js.map',
+      'v2/app.js',
+      'v2/app.js.map',
+    ]);
+  });
 
   it('keeps a folder when only a link to it is excluded', () => {
     write('packages/ui/logo.svg');

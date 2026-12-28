@@ -390,7 +390,12 @@ export class S3FerryCore {
       canDelete: unreadable.length === 0 && rejectedLinks.length === 0,
       isExcluded: (relativePath) =>
         isExcludedByName(relativePath) ||
-        hidden.some((item) => `${relativePath}/`.startsWith(`${item}/`)),
+        hidden.some((item) =>
+          // The same name can be stored in two Unicode forms
+          `${relativePath}/`
+            .normalize('NFC')
+            .startsWith(`${item}/`.normalize('NFC')),
+        ),
     };
   }
 

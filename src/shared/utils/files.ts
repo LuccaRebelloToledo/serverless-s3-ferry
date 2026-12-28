@@ -43,18 +43,8 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
     .filter((target) => fs.existsSync(target))
     .map((target) => realpath(target));
 
-  // Real paths of what `exclude` leaves out by its path through a link. Another
-  // link can reach them by a different path
-  const excludedRealPaths: string[] = [];
-  const linkedFiles: { fullPath: string; realPath: string }[] = [];
-
   // `parents` holds the real paths of the directories being listed
-  function visit(
-    current: string,
-    realCurrent: string,
-    parents: string[],
-    viaLink: boolean,
-  ): void {
+  function visit(current: string, parents: string[], viaLink: boolean): void {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const fullPath = path.join(current, entry.name);
       const relativePath = toS3Path(path.relative(dir, fullPath));
@@ -62,12 +52,7 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
         ? isLinkToDirectory(fullPath)
         : entry.isDirectory();
       const suffix = isDirectory ? '/' : '';
-      if (isExcluded(relativePath + suffix)) {
-        if (viaLink && !entry.isSymbolicLink()) {
-          excludedRealPaths.push(path.join(realCurrent, entry.name));
-        }
-        continue;
-      }
+      if (isExcluded(relativePath + suffix)) continue;
 
       try {
         const realPath = realpath(fullPath);
@@ -101,7 +86,6 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
           fs.accessSync(realPath, fs.constants.X_OK);
           visit(
             fullPath,
-            realPath,
             [...parents, realPath],
             viaLink || entry.isSymbolicLink(),
           );
@@ -109,13 +93,7 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
           fs.accessSync(realPath, fs.constants.R_OK);
           // Pipes, sockets and devices can't be uploaded
           const isFile = fs.statSync(realPath).isFile();
-          if (!isFile) {
-            result.unreadable.push(fullPath);
-          } else if (viaLink || entry.isSymbolicLink()) {
-            linkedFiles.push({ fullPath, realPath });
-          } else {
-            result.files.push(fullPath);
-          }
+          (isFile ? result.files : result.unreadable).push(fullPath);
         }
       } catch {
         result.unreadable.push(fullPath);
@@ -123,15 +101,8 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
     }
   }
 
-  visit(dir, realDir, [realDir], false);
+  visit(dir, [realDir], false);
 
-  for (const { fullPath, realPath } of linkedFiles) {
-    if (excludedRealPaths.some((excluded) => isInside(excluded, realPath))) {
-      result.hidden.push(toS3Path(path.relative(dir, fullPath)));
-    } else {
-      result.files.push(fullPath);
-    }
-  }
   return result;
 }
 
