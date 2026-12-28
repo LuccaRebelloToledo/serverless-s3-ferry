@@ -32,46 +32,44 @@
     "dist/"
   ],
   "scripts": {
-    "clean": "rm -rf dist .tsbuildinfo",
+    "clean": "rm -rf dist",
     "build": "npm run clean && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
-    "lint": "npx @biomejs/biome check --write ./src",
-    "lint:ci": "npm run check-types && npx @biomejs/biome check ./src",
-    "check-types": "tsc --noEmit",
+    "lint": "biome check --write .",
+    "lint:ci": "npm run check-types && biome check .",
+    "check-types": "tsc",
     "prepare": "husky || true"
   },
   "dependencies": {
-    "@aws-sdk/client-cloudformation": "^3.1152.0",
-    "@aws-sdk/client-s3": "^3.1152.0",
-    "@aws-sdk/lib-storage": "^3.1152.0",
-    "mime": "^4.1.1",
-    "minimatch": "^10.2.6",
-    "p-limit": "^3.1.0"
+    "@aws-sdk/client-cloudformation": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/lib-storage": "^3.1197.0",
+    "mime": "^4.1.2",
+    "minimatch": "^11.0.28",
+    "p-limit": "^7.3.3"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.15",
-    "@types/node": "^26.5.5",
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "^24.19.5",
     "@types/serverless": "^3.12.28",
-    "@vitest/coverage-v8": "^5.0.5",
+    "@vitest/coverage-v8": "^5.1.2",
     "aws-sdk-client-mock": "^4.1.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.0",
-    "tsc-alias": "^1.9.7",
-    "typescript": "^5.9.3",
-    "vitest": "^5.0.5"
+    "lint-staged": "^17.7.1",
+    "tsc-alias": "^1.9.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "access": "public"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=24.0.0"
   },
   "lint-staged": {
-    "*.ts": [
-      "bash -c 'npm run check-types'",
-      "npm run lint"
-    ]
+    "*.ts": "bash -c \"npm run check-types\"",
+    "*.{ts,mts,json}": "biome check --write --no-errors-on-unmatched"
   }
 }
