@@ -36,6 +36,7 @@
     "build": "npm run clean && tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.mts",
     "coverage": "vitest run --coverage",
     "lint": "biome check --write .",
     "lint:ci": "npm run check-types && biome check .",

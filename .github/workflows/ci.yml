@@ -3,8 +3,8 @@ name: Continuous Integration
 on:
   push:
     branches: ["main"]
+  # Every base branch, so stacked pull requests are checked too
   pull_request:
-    branches: ["main"]
 
 jobs:
   build-and-test:
@@ -14,6 +14,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+
+    services:
+      # Local AWS server for the integration tests (motoserver/moto 5.2.7)
+      moto:
+        image: motoserver/moto@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 5055:5000
 
     steps:
       - name: Checkout repository
@@ -39,6 +46,11 @@ jobs:
 
       - name: Load compiled plugin
         run: npm run test:dist
+
+      - name: Run integration tests
+        run: |
+          curl --silent --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5055/moto-api/
+          npm run test:integration
 
       - name: Run tests with coverage
         run: npm run coverage
