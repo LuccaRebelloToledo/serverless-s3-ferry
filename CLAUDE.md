@@ -13,7 +13,7 @@ Serverless Framework v4 plugin that syncs local directories to S3. Published to 
 
 - When a test fails, fix the code. Change the test only if the expected behavior changed, and say so explicitly.
 - Never weaken assertions, lower coverage thresholds or widen the coverage `exclude` list.
-- Test behavior, not implementation. Mock only at the AWS boundary.
+- Test behavior, not implementation. Mock AWS. Use real temporary files for the filesystem, and spy on `fs` only for cases a real file can't reproduce reliably, such as permission errors or multi-terabyte sizes.
 
 ## Project constraints
 
