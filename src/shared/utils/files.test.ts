@@ -239,6 +239,36 @@ describe('local files', () => {
     expect(hidden.sort()).toEqual(['config.txt', 'data.txt']);
   });
 
+  it.each(['*.pem', '**/*.pem', '/**/*.pem', '**/**/*.pem'])(
+    'applies %s to files in allowed folders',
+    (pattern) => {
+      write('shared/server.pem');
+      link('../shared/server.pem', 'data.txt');
+
+      expect(
+        scan({
+          allowedLinkTargets: [path.join(root, 'shared')],
+          exclude: [pattern],
+        }),
+      ).toMatchObject({ files: [], hidden: ['data.txt'] });
+    },
+  );
+
+  it.each([
+    [['packages', 'packages/ui/dist']],
+    [['packages/ui/dist', 'packages']],
+  ])('uses the most specific allowed folder of %j', (targets) => {
+    write('packages/ui/dist/logo.svg');
+    link('../packages/ui/dist', 'ui');
+
+    expect(
+      scan({
+        allowedLinkTargets: targets.map((target) => path.join(root, target)),
+        exclude: ['dist/'],
+      }).files,
+    ).toEqual(['ui/logo.svg']);
+  });
+
   it('applies an exclusion under one link only to that link', () => {
     write('dist/v2/app.js');
     write('dist/v2/app.js.map');

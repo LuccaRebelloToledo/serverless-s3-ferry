@@ -41,7 +41,9 @@ export function scanLocalFiles(options: ScanLocalFilesOptions): LocalFiles {
   const realDir = realpath(dir);
   const allowedRoots = allowedLinkTargets
     .filter((target) => fs.existsSync(target))
-    .map((target) => realpath(target));
+    .map((target) => realpath(target))
+    // The most specific folder first, when one contains another
+    .sort((first, second) => second.length - first.length);
 
   // `parents` holds the real paths of the directories being listed
   function visit(current: string, parents: string[], viaLink: boolean): void {
