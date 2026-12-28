@@ -20,6 +20,9 @@ export const S3_NO_SUCH_LIFECYCLE_CONFIGURATION =
   'NoSuchLifecycleConfiguration';
 
 // AWS SDK Configurations
+// Below the 5 minutes before expiry at which the SDK refreshes, so it asks
+// Serverless, which caches them, for every request
+export const CREDENTIALS_LIFETIME_MS = 60 * 1000;
 export const AWS_RETRY_MODE_ADAPTIVE = 'adaptive';
 export const AWS_MAX_ATTEMPTS_DEFAULT = 5;
 

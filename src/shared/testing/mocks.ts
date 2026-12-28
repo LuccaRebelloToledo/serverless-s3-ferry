@@ -12,9 +12,12 @@ export function createTestS3Client(): S3Client {
   return new S3Client({ region: TEST_REGION });
 }
 
-type MockProvider = Pick<AwsProviderExtended, 'cachedCredentials'> & {
+type MockProvider = {
+  cachedCredentials?: AwsProviderExtended['cachedCredentials'] | null;
   getRegion: () => string;
-  getCredentials: () => Record<string, unknown>;
+  getCredentials: () =>
+    | Record<string, unknown>
+    | Promise<Record<string, unknown>>;
   naming: { getStackName: () => string };
 };
 
