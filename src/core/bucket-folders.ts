@@ -1,17 +1,14 @@
-import {
-  type BucketSyncConfig,
-  ConfigValidationError,
-  isBucketEnabled,
-  parsePrefix,
-  type RawBucketConfig,
-} from '@shared';
+import { type BucketSyncConfig, ConfigValidationError } from '@shared';
 
-interface BucketFolder {
-  bucketName: string;
-  prefix: string;
+/** The folder of a disabled entry, which is not validated */
+export interface DisabledFolder {
+  /** Undefined when it can be any bucket */
+  bucketName: string | undefined;
+  /** Undefined when it can be any folder */
+  prefix: string | undefined;
 }
 
-interface BucketEntry {
+export interface BucketEntry {
   config: BucketSyncConfig;
   bucketName: string;
 }
@@ -19,7 +16,10 @@ interface BucketEntry {
 export interface ResolvedBucket extends BucketEntry {
   /** Prefixes of enabled entries inside this one. Those entries manage them */
   foreignPrefixes: string[];
-  /** Same for disabled entries. Their files are kept, but can be replaced */
+  /**
+   * Same for disabled entries. Their files are kept, but can be replaced. It is
+   * this entry's own prefix when the disabled folder is not known
+   */
   disabledPrefixes: string[];
 }
 
@@ -48,25 +48,29 @@ export function isKeptForOthers(
 /** Finds out which folders of a bucket belong to other entries. */
 export function assignFolders(
   entries: BucketEntry[],
-  rawBuckets: RawBucketConfig[],
+  disabledFolders: DisabledFolder[],
 ): ResolvedBucket[] {
   rejectSharedFolders(entries);
 
-  const enabledFolders = entries.map(({ config, bucketName }) => ({
-    bucketName,
-    prefix: config.bucketPrefix,
-  }));
-  const disabledFolders = getDisabledFolders(rawBuckets);
   return entries.map((entry) => {
-    const folder = {
-      bucketName: entry.bucketName,
-      prefix: entry.config.bucketPrefix,
-    };
-    return {
-      ...entry,
-      foreignPrefixes: getNestedPrefixes(folder, enabledFolders),
-      disabledPrefixes: getNestedPrefixes(folder, disabledFolders),
-    };
+    const { bucketName, config } = entry;
+    const ownPrefix = config.bucketPrefix;
+    const isInside = (prefix: string) =>
+      prefix !== ownPrefix && prefix.startsWith(ownPrefix);
+
+    const foreignPrefixes = entries
+      .filter((other) => other.bucketName === bucketName)
+      .map((other) => other.config.bucketPrefix)
+      .filter(isInside);
+    const disabledPrefixes = disabledFolders
+      .filter((folder) => (folder.bucketName ?? bucketName) === bucketName)
+      .map((folder) => folder.prefix)
+      .filter((prefix) => prefix === undefined || isInside(prefix))
+      .map((prefix) => prefix ?? ownPrefix)
+      // Enabled entries decide what happens in their folders
+      .filter((prefix) => !foreignPrefixes.some((p) => prefix.startsWith(p)));
+
+    return { ...entry, foreignPrefixes, disabledPrefixes };
   });
 }
 
@@ -85,32 +89,4 @@ function rejectSharedFolders(entries: BucketEntry[]): void {
       }
     }
   }
-}
-
-// Disabled entries are not validated, so only the ones that are clear count
-function getDisabledFolders(rawBuckets: RawBucketConfig[]): BucketFolder[] {
-  return rawBuckets.flatMap((raw) => {
-    if (isBucketEnabled(raw) || !raw.bucketName) return [];
-    try {
-      return [
-        { bucketName: raw.bucketName, prefix: parsePrefix(raw.bucketPrefix) },
-      ];
-    } catch {
-      return [];
-    }
-  });
-}
-
-function getNestedPrefixes(
-  { bucketName, prefix }: BucketFolder,
-  folders: BucketFolder[],
-): string[] {
-  return folders
-    .filter(
-      (folder) =>
-        folder.bucketName === bucketName &&
-        folder.prefix !== prefix &&
-        folder.prefix.startsWith(prefix),
-    )
-    .map((folder) => folder.prefix);
 }

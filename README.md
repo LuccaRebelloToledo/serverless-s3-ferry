@@ -339,7 +339,7 @@ Each entry manages only its own folder:
   bucketPrefix: docs # the first entry never touches this folder
 ```
 
-The first entry does not delete, update or upload anything under `docs/`. If `site/docs` exists, the plugin warns that it was not uploaded. The folder of a disabled entry is not deleted either.
+The first entry does not delete, update or upload anything under `docs/`. If `site/docs` exists, the plugin warns that it was not uploaded. The folder of a disabled entry is not deleted either, unless an enabled entry has the same folder. With `bucketNameKey`, this needs the `cloudformation:DescribeStacks` permission.
 
 Two entries can have the same folder only if both have `deleteRemoved: false`.
 

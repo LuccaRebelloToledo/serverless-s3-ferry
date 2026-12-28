@@ -3,6 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import {
+  CloudFormationClient,
+  DescribeStacksCommand,
+} from '@aws-sdk/client-cloudformation';
+import {
   CopyObjectCommand,
   DeleteObjectsCommand,
   GetBucketLifecycleConfigurationCommand,
@@ -10,6 +14,7 @@ import {
   GetBucketVersioningCommand,
   ListObjectsV2Command,
   PutBucketLifecycleConfigurationCommand,
+  PutBucketTaggingCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -27,7 +32,15 @@ import {
   TEST_BUCKET,
 } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 vi.mock('@core/aws/iam', () => mockAwsIam());
 
@@ -831,16 +844,183 @@ describe('S3FerryCore', () => {
       expect(deleted()).toEqual(['old.js']);
     });
 
-    it('ignores a disabled entry whose folder is not valid or not known', async () => {
-      setRemote('old.js');
+    describe('disabled entry with bucketNameKey', () => {
+      const cfnMock = mockClient(CloudFormationClient);
+      const KEYED = { ...DOCS, bucketName: undefined, enabled: false };
 
-      await setup([
+      function setOutputs(outputs: Record<string, string>) {
+        cfnMock.on(DescribeStacksCommand).resolves({
+          Stacks: [
+            {
+              StackName: 'stack',
+              StackStatus: 'CREATE_COMPLETE',
+              CreationTime: new Date(),
+              Outputs: Object.entries(outputs).map(
+                ([OutputKey, OutputValue]) => ({ OutputKey, OutputValue }),
+              ),
+            },
+          ],
+        });
+      }
+
+      beforeEach(() => cfnMock.reset());
+      afterAll(() => cfnMock.restore());
+
+      it.each([
+        ['the same key', 'Site'],
+        ['another key for the same bucket', 'Docs'],
+      ])('keeps its folder with %s', async (_, bucketNameKey) => {
+        setOutputs({ Site: TEST_BUCKET, Docs: TEST_BUCKET });
+        setRemote('old.js', 'docs/guide.html');
+        const config = [
+          { ...SITE, bucketName: undefined, bucketNameKey: 'Site' },
+          { ...KEYED, bucketNameKey },
+        ];
+
+        await setup(config).core.sync();
+        expect(deleted()).toEqual(['old.js']);
+
+        s3Mock.resetHistory();
+        await setup(config).core.clear();
+        expect(deleted()).toEqual(['old.js']);
+      });
+
+      it('ignores a key that is not in the stack', async () => {
+        setOutputs({});
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'NotDeployed' },
+        ]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['docs/guide.html', 'old.js']);
+        expect(log.warning).not.toHaveBeenCalled();
+      });
+
+      it('keeps its folder in every bucket when the key cannot be looked up', async () => {
+        cfnMock.on(DescribeStacksCommand).rejects(new Error('AccessDenied'));
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs' },
+        ]);
+
+        await core.sync();
+
+        expect(uploaded()).toEqual(['index.html']);
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /Kept docs\/ in every bucket.*'Docs'.*AccessDenied/,
+          ),
+        );
+      });
+
+      it('deletes nothing when neither the bucket nor the folder is known', async () => {
+        cfnMock.on(DescribeStacksCommand).rejects(new Error('AccessDenied'));
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs', bucketPrefix: '//' },
+        ]);
+
+        await core.sync();
+
+        expect(uploaded()).toEqual(['index.html']);
+        expect(deleted()).toEqual([]);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringContaining('Kept all files in every bucket'),
+        );
+      });
+
+      it('does not call CloudFormation when offline', async () => {
+        setRemote('old.js');
+        const { core } = setup([SITE, { ...KEYED, bucketNameKey: 'Docs' }]);
+        core.setOffline();
+
+        await core.sync();
+
+        expect(cfnMock.calls()).toHaveLength(0);
+        expect(deleted()).toEqual(['old.js']);
+      });
+    });
+
+    it('deletes nothing in a bucket where a disabled entry has an invalid prefix', async () => {
+      setRemote('old.js', '2024/a.js');
+      const { core, log } = setup([
         SITE,
-        { ...DOCS, enabled: false, bucketPrefix: '//' },
-        { bucketNameKey: 'Docs', localDir: 'docs', enabled: false },
-      ]).core.sync();
+        { ...SITE, bucketName: 'other' },
+        { ...DOCS, enabled: false, bucketPrefix: 2024 as unknown as string },
+      ]);
 
-      expect(deleted()).toEqual(['old.js']);
+      await core.sync();
+
+      expect(
+        s3Mock
+          .commandCalls(DeleteObjectsCommand)
+          .map((call) => call.args[0].input.Bucket),
+      ).toEqual(['other']);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/No files will be deleted.*bucketPrefix/),
+      );
+    });
+
+    it('does not say that a folder was kept when an enabled entry removes it', async () => {
+      setRemote('index.html', 'docs/guide.html');
+      const { core, log } = setup([SITE, DOCS, { ...DOCS, enabled: false }]);
+
+      await core.clear();
+
+      expect(deleted()).toEqual(['docs/guide.html', 'index.html']);
+      expect(log.warning).not.toHaveBeenCalled();
+    });
+
+    it('updates metadata and tags of the entries that synced', async () => {
+      setRemote();
+      s3Mock
+        .on(PutObjectCommand, { Bucket: 'broken' })
+        .rejects(new Error('AccessDenied'));
+      const entry = {
+        ...SITE,
+        params: [{ '*.html': { CacheControl: 'no-cache' } }],
+        bucketTags: { env: 'dev' },
+      };
+
+      await expect(
+        setup([
+          { ...entry, bucketName: 'broken' },
+          entry,
+        ]).core.performFullSync(),
+      ).rejects.toThrow('AccessDenied');
+
+      const buckets = (command: typeof CopyObjectCommand) =>
+        s3Mock.commandCalls(command).map((call) => call.args[0].input.Bucket);
+      expect(buckets(CopyObjectCommand)).toEqual([TEST_BUCKET]);
+      expect(
+        s3Mock
+          .commandCalls(PutBucketTaggingCommand)
+          .map((call) => call.args[0].input.Bucket),
+      ).toEqual([TEST_BUCKET]);
+    });
+
+    it('reports failures of different steps together', async () => {
+      setRemote();
+      s3Mock
+        .on(PutObjectCommand, { Bucket: 'first' })
+        .rejects(new Error('AccessDenied'));
+      s3Mock.on(PutBucketTaggingCommand).rejects(new Error('InvalidTag'));
+      const entry = { ...SITE, bucketTags: { env: 'dev' } };
+
+      await expect(
+        setup([
+          { ...entry, bucketName: 'first' },
+          { ...entry, bucketName: 'second' },
+        ]).core.performFullSync(),
+      ).rejects.toThrow(
+        '2 entries failed:\n- first/: AccessDenied\n- second/: InvalidTag',
+      );
     });
 
     it('rejects entries that delete in the same folder', async () => {
