@@ -912,9 +912,7 @@ describe('S3FerryCore', () => {
         expect(uploaded()).toEqual(['index.html']);
         expect(deleted()).toEqual(['old.js']);
         expect(log.warning).toHaveBeenCalledWith(
-          expect.stringMatching(
-            /Kept docs\/ in every bucket.*'Docs'.*AccessDenied/,
-          ),
+          expect.stringMatching(/Kept docs\/ in every bucket.*AccessDenied/),
         );
       });
 
@@ -935,8 +933,8 @@ describe('S3FerryCore', () => {
         );
       });
 
-      it('does not call CloudFormation when offline', async () => {
-        setRemote('old.js');
+      it('keeps its folder without calling CloudFormation when offline', async () => {
+        setRemote('old.js', 'docs/guide.html');
         const { core } = setup([SITE, { ...KEYED, bucketNameKey: 'Docs' }]);
         core.setOffline();
 
@@ -945,6 +943,81 @@ describe('S3FerryCore', () => {
         expect(cfnMock.calls()).toHaveLength(0);
         expect(deleted()).toEqual(['old.js']);
       });
+
+      it('looks up the key when the enabled entry with it uses bucketName', async () => {
+        setOutputs({ Site: 'prod' });
+        setRemote('old.js', 'docs/guide.html');
+
+        await setup([
+          { ...SITE, bucketName: 'staging', bucketNameKey: 'Site' },
+          { ...SITE, bucketName: 'prod' },
+          { ...KEYED, bucketNameKey: 'Site' },
+        ]).core.sync();
+
+        const inProd = s3Mock
+          .commandCalls(DeleteObjectsCommand)
+          .map((call) => call.args[0].input)
+          .find((input) => input.Bucket === 'prod');
+        expect(inProd?.Delete?.Objects).toEqual([{ Key: 'old.js' }]);
+      });
+
+      it('is not looked up when it covers the whole bucket', async () => {
+        setRemote('old.js');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs', bucketPrefix: '' },
+        ]);
+
+        await core.sync();
+
+        expect(cfnMock.calls()).toHaveLength(0);
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).not.toHaveBeenCalled();
+      });
+
+      it('keeps its folder when the stack cannot be read', async () => {
+        cfnMock.on(DescribeStacksCommand).resolves({ Stacks: [] });
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([
+          SITE,
+          { ...KEYED, bucketNameKey: 'Docs' },
+        ]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringContaining('Kept docs/ in every bucket'),
+        );
+      });
+
+      it('keeps its folder when the entry has no bucket name in this run', async () => {
+        setRemote('old.js', 'docs/guide.html');
+        const { core, log } = setup([SITE, { ...KEYED, bucketName: '' }]);
+
+        await core.sync();
+
+        expect(deleted()).toEqual(['old.js']);
+        expect(log.warning).toHaveBeenCalledWith(
+          expect.stringMatching(/Kept docs\/ in every bucket.*no bucketName/),
+        );
+      });
+    });
+
+    it('still warns about excluded files when nothing can be deleted', async () => {
+      setRemote('.env', 'docs/.env', 'old.js');
+      const { core, log } = setup([
+        SITE,
+        DOCS,
+        { ...DOCS, enabled: false, bucketPrefix: '//' },
+      ]);
+
+      await core.sync();
+
+      expect(deleted()).toEqual([]);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/Kept 1 remote files.*: \.env$/),
+      );
     });
 
     it('deletes nothing in a bucket where a disabled entry has an invalid prefix', async () => {

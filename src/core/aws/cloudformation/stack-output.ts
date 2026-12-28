@@ -3,7 +3,11 @@ import {
   DescribeStacksCommand,
 } from '@aws-sdk/client-cloudformation';
 import { getAwsOptions } from '@core/aws/iam';
-import { type AwsProviderExtended, StackOutputError } from '@shared';
+import {
+  type AwsProviderExtended,
+  MissingStackOutputError,
+  StackOutputError,
+} from '@shared';
 
 interface ResolveStackOutputOptions {
   provider: AwsProviderExtended;
@@ -40,7 +44,7 @@ export async function resolveStackOutput(
 
   const output = outputs.find((e) => e.OutputKey === outputKey);
   if (!output?.OutputValue) {
-    throw new StackOutputError(
+    throw new MissingStackOutputError(
       `Output key '${outputKey}' not found in stack '${stackName}'`,
     );
   }

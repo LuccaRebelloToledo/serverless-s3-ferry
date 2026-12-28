@@ -28,13 +28,13 @@ import {
   isBucketEnabled,
   isReadableDirectory,
   isSameOrNested,
+  MissingStackOutputError,
   type Plugin,
   parseBucketConfig,
   parsePrefix,
   type RawBucketConfig,
   type RawS3FerryConfig,
   S3FerryError,
-  StackOutputError,
   scanLocalFiles,
   summarize,
   type Tag,
@@ -177,7 +177,12 @@ export class S3FerryCore {
             deleteRemoved: config.deleteRemoved && canDelete,
             isExcluded,
             isForeign: (relativePath) =>
-              isKeptForOthers(resolved, relativePath),
+              isUnder(
+                resolved.foreignPrefixes,
+                relativePath,
+                config.bucketPrefix,
+              ),
+            isKept: (relativePath) => isKeptForOthers(resolved, relativePath),
             defaultContentType: config.defaultContentType,
             params: paramMatchers,
             maxConcurrency: DEFAULT_MAX_CONCURRENCY,
@@ -642,28 +647,18 @@ export class S3FerryCore {
     const folders = await Promise.all(
       disabled.map(async (raw) => {
         const prefix = this.readDisabledPrefix(raw);
-        const known =
-          raw.bucketName ??
-          entries.find(
-            ({ config }) =>
-              raw.bucketNameKey !== undefined &&
-              config.bucketNameKey === raw.bucketNameKey,
-          )?.bucketName;
-        if (known) return [{ bucketName: known, prefix }];
-        if (!raw.bucketNameKey || this.isOffline()) return [];
+        // Only a folder inside another entry can be deleted by it
+        if (prefix === '') return [];
 
         try {
-          const bucketName = await resolveStackOutput({
-            provider: this.provider,
-            outputKey: raw.bucketNameKey,
-          });
+          const bucketName = await this.findDisabledBucket(raw, entries);
           return [{ bucketName, prefix }];
         } catch (err: unknown) {
           // The stack has no such bucket, so there is nothing to keep
-          if (err instanceof StackOutputError) return [];
+          if (err instanceof MissingStackOutputError) return [];
 
           this.log.warning(
-            `Kept ${prefix ?? 'all files'} in every bucket, because the bucketNameKey '${raw.bucketNameKey}' of a disabled entry could not be looked up: ${(err as Error).message}`,
+            `Kept ${prefix ?? 'all files'} in every bucket, because the bucket of a disabled entry is not known: ${(err as Error).message}`,
           );
           return [{ bucketName: undefined, prefix }];
         }
@@ -672,12 +667,36 @@ export class S3FerryCore {
     return folders.flat();
   }
 
+  /** Undefined when offline, because the key can't be looked up */
+  private async findDisabledBucket(
+    raw: RawBucketConfig,
+    entries: BucketEntry[],
+  ): Promise<string | undefined> {
+    if (raw.bucketName) return raw.bucketName;
+    if (!raw.bucketNameKey) {
+      throw new ConfigValidationError('it has no bucketName or bucketNameKey');
+    }
+
+    // An entry with both options uses bucketName, which can be another bucket
+    const sameKey = entries.find(
+      ({ config }) =>
+        !config.bucketName && config.bucketNameKey === raw.bucketNameKey,
+    );
+    if (sameKey) return sameKey.bucketName;
+    if (this.isOffline()) return undefined;
+
+    return resolveStackOutput({
+      provider: this.provider,
+      outputKey: raw.bucketNameKey,
+    });
+  }
+
   private readDisabledPrefix(raw: RawBucketConfig): string | undefined {
     try {
       return parsePrefix(raw.bucketPrefix);
     } catch (err: unknown) {
       this.log.warning(
-        `No files will be deleted in ${raw.bucketName ?? raw.bucketNameKey}, because a disabled entry has a folder that can't be read. ${(err as Error).message}`,
+        `No files will be deleted in the bucket of a disabled entry, because its folder is not known: ${(err as Error).message}`,
       );
       return undefined;
     }

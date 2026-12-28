@@ -45,6 +45,8 @@ interface UploadDirectoryOptions extends UploadDirOptions {
   isExcluded?: ExcludeMatcher;
   /** Tells whether a path belongs to another entry of the same bucket */
   isForeign?: (relativePath: string) => boolean;
+  /** Tells whether a path must stay in the bucket for any other reason */
+  isKept?: (relativePath: string) => boolean;
 }
 
 interface FileProcessEntry {
@@ -181,6 +183,7 @@ export async function uploadDirectory(
     log,
     isExcluded,
     isForeign,
+    isKept,
   } = options;
 
   const localFiles =
@@ -228,7 +231,7 @@ export async function uploadDirectory(
 
     if (isExcluded?.(relativePath)) {
       excludedKeys.push(remoteKey);
-    } else if (deleteRemoved) {
+    } else if (deleteRemoved && !isKept?.(relativePath)) {
       keysToDelete.push(remoteKey);
     }
   }
