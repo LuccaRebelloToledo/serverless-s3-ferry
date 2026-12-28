@@ -1088,17 +1088,22 @@ describe('S3FerryCore', () => {
       });
     });
 
-    it('names published secrets before other excluded files', async () => {
+    it('names credentials, then .git, before other excluded files', async () => {
       const maps = Array.from({ length: 8 }, (_, i) => `a/${i}.js.map`);
-      const git = Array.from({ length: 8 }, (_, i) => `a/.git/${i}`);
-      setRemote('.DS_Store', ...git, ...maps, 'web/.env', 'web/.npmrc');
+      setRemote(
+        '.DS_Store',
+        ...maps,
+        'web/.env',
+        'web/.git/config',
+        'web/.npmrc',
+      );
       const { core, log } = setup([{ ...SITE, exclude: ['*.map'] }]);
 
       await core.sync();
 
       expect(log.warning).toHaveBeenCalledWith(
         expect.stringMatching(
-          /Kept 19 remote files.*: web\/\.env, web\/\.npmrc, /,
+          /Kept 12 remote files.*: web\/\.env, web\/\.npmrc, web\/\.git\/config, /,
         ),
       );
     });

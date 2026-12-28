@@ -70,9 +70,19 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
   ]);
 }
 
-/** Tells whether a file usually holds credentials */
-export function createSecretMatcher(): ExcludeMatcher {
-  return createMatcher(SECRET_FILES.map(parseBuiltIn));
+/**
+ * Returns a function that sorts paths by how serious it is to publish them:
+ * credentials, then `.git`, which can hold tokens, then everything else.
+ */
+export function createSeverityCompare(): (a: string, b: string) => number {
+  const levels = [SECRET_FILES, ['.git']].map((patterns) =>
+    createMatcher(patterns.map(parseBuiltIn)),
+  );
+  const getLevel = (file: string) => {
+    const level = levels.findIndex((matches) => matches(file));
+    return level === -1 ? levels.length : level;
+  };
+  return (first, second) => getLevel(first) - getLevel(second);
 }
 
 /**

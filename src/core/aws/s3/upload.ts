@@ -9,7 +9,7 @@ import {
 import { Upload } from '@aws-sdk/lib-storage';
 import {
   createProgressTracker,
-  createSecretMatcher,
+  createSeverityCompare,
   DEFAULT_CONTENT_TYPE,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MULTIPART_THRESHOLD,
@@ -237,12 +237,10 @@ export async function uploadDirectory(
     }
   }
   if (excludedKeys.length > 0) {
-    // Secrets first, because the message only shows the first files
-    const isSecret = createSecretMatcher();
-    const isSecretKey = (key: string) => isSecret(key.slice(prefix.length));
-    excludedKeys.sort(
-      (first, second) =>
-        Number(isSecretKey(second)) - Number(isSecretKey(first)),
+    // The message only shows the first files
+    const compare = createSeverityCompare();
+    excludedKeys.sort((first, second) =>
+      compare(first.slice(prefix.length), second.slice(prefix.length)),
     );
     log?.warning(
       `Kept ${excludedKeys.length} remote files in ${bucket} that match exclude. Delete them yourself if they should not be there: ${summarize(excludedKeys)}`,
