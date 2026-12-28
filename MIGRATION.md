@@ -10,7 +10,9 @@ Node.js 24 or later.
 
 `bucketPrefix: assets` now means `assets/`. Before, files were uploaded as `assetsindex.html`, and syncing could delete objects in other folders that start with the same text, such as `assets-backup/`.
 
-A prefix that starts with `/` or contains `//` is now an error. It usually means that a variable is empty, as in `uploads/${param:tenant, ''}/`. To use the whole bucket, omit `bucketPrefix`.
+A prefix that starts with `/` or contains `//` is now an error. It usually means that a variable is empty, as in `uploads/${param:tenant, ''}/`. To use the whole bucket, omit `bucketPrefix` or leave it empty.
+
+The prefix must be text. Put values such as `'1.10'` in quotes, because YAML reads them as numbers.
 
 Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
@@ -24,7 +26,7 @@ Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
 ## `enabled: false` turns everything off
 
-A disabled entry no longer updates metadata or bucket tags, and its `bucketNameKey` is not looked up.
+A disabled entry no longer updates metadata or bucket tags, its `bucketNameKey` is not looked up, and its other options are not checked.
 
 ## `preCommand`
 

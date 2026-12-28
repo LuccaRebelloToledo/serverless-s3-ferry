@@ -416,6 +416,24 @@ describe('S3FerryCore', () => {
       expect(s3Mock.calls()).toHaveLength(0);
     });
 
+    it('does not validate a disabled entry', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      const core = createCore([
+        {
+          bucketName: 'first-bucket',
+          localDir: '.',
+          bucketPrefix: 'uploads//',
+          enabled: false,
+        },
+        { bucketName: TEST_BUCKET, localDir: '.' },
+      ]);
+
+      await core.sync();
+
+      expect(uploadedKeys('first-bucket')).toEqual([]);
+      expect(uploadedKeys()).toEqual(['index.html']);
+    });
+
     it('keeps sibling prefixes when bucketPrefix has no trailing slash', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
       const core = createCore([

@@ -35,15 +35,19 @@ function parseBoolean(
 
 // 'assets' would also match 'assets-old/' in S3, so a prefix is always a folder
 function parsePrefix(value: unknown): string {
-  const prefix = String(value ?? '');
-  if (prefix === '') return '';
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') {
+    throw new ConfigValidationError(
+      'Invalid custom.s3Ferry: bucketPrefix must be text. Put it in quotes',
+    );
+  }
 
-  const folder = prefix.endsWith('/') ? prefix : `${prefix}/`;
+  const folder = value.endsWith('/') ? value : `${value}/`;
   // Usually an empty variable, as in `uploads/${param:tenant, ''}/`. Ignoring it
   // would sync, and delete, in the parent folder or the whole bucket
   if (folder.startsWith('/') || folder.includes('//')) {
     throw new ConfigValidationError(
-      `Invalid custom.s3Ferry: bucketPrefix '${prefix}' has an empty folder name. Omit bucketPrefix to use the whole bucket`,
+      `Invalid custom.s3Ferry: bucketPrefix '${value}' has an empty folder name. Check for an empty variable or remove the extra '/'`,
     );
   }
   return folder;
@@ -59,6 +63,10 @@ export function getBucketConfigs(
     return rawConfig.buckets;
   }
   return null;
+}
+
+export function isBucketEnabled(raw: RawBucketConfig): boolean {
+  return parseBoolean('enabled', raw.enabled, true);
 }
 
 export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
@@ -145,7 +153,7 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     localDir: raw.localDir,
     bucketPrefix: parsePrefix(raw.bucketPrefix),
     acl: raw.acl ?? ObjectCannedACL.private,
-    enabled: parseBoolean('enabled', raw.enabled, true),
+    enabled: isBucketEnabled(raw),
     deleteRemoved: parseBoolean('deleteRemoved', raw.deleteRemoved, true),
     defaultContentType: raw.defaultContentType,
     preCommand: raw.preCommand,

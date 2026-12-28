@@ -238,7 +238,6 @@ describe('parseBucketConfig', () => {
     ['assets/js', 'assets/js/'],
     ['', ''],
     [null, ''],
-    [2024, '2024/'],
   ])('normalizes bucketPrefix %j to %j', (bucketPrefix, expected) => {
     const result = parseBucketConfig({
       bucketName: 'bucket-b',
@@ -261,6 +260,17 @@ describe('parseBucketConfig', () => {
       ).toThrow(`bucketPrefix '${bucketPrefix}' has an empty folder name`);
     },
   );
+
+  // YAML reads an unquoted 1.10 as 1.1, which is a different folder
+  it.each([1.1, false, {}, []])('rejects %j as bucketPrefix', (value) => {
+    expect(() =>
+      parseBucketConfig({
+        bucketName: 'bucket-b',
+        localDir: '.',
+        bucketPrefix: value as unknown as string,
+      }),
+    ).toThrow('bucketPrefix must be text');
+  });
 
   // Values from `--param` and `${env:}` are always strings
   it.each([

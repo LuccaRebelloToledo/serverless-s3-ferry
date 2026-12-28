@@ -22,6 +22,7 @@ import {
   getEndpoint,
   getLocalFiles,
   IS_OFFLINE_ENV,
+  isBucketEnabled,
   isReadableDirectory,
   isSameOrNested,
   type Plugin,
@@ -436,8 +437,8 @@ export class S3FerryCore {
 
     return Promise.all(
       rawBuckets
+        .filter(isBucketEnabled)
         .map(parseBucketConfig)
-        .filter((config) => config.enabled)
         .map(async (config) => ({
           config,
           bucketName: await this.getBucketName(config),
