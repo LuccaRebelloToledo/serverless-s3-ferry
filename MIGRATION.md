@@ -34,3 +34,22 @@ A disabled entry no longer updates metadata or bucket tags, its `bucketNameKey` 
 - The sync fails if it takes more than 10 minutes, instead of 2. Change the limit with `preCommandTimeout`, in seconds. Processes that the command started can keep running after that.
 - Different commands that build the same `localDir`, or one inside another, are an error. Only the last build would be left, and it would be published to every bucket. Use separate directories, or one command that builds everything.
 - Error messages no longer show the command, because it can contain secrets.
+
+## Sync stops when the local files can't be trusted
+
+With `deleteRemoved` on, which is the default, sync now fails before changing any bucket when `localDir`:
+
+- has files or folders that can't be read, including broken links. Before, their copies in the bucket were deleted
+- is empty and the bucket has files. Before, everything was deleted. Use `sls remove` to empty a bucket
+
+With `deleteRemoved: false`, unreadable files are logged and the others are uploaded.
+
+## Some files are no longer uploaded
+
+`.env`, `.env.*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` and `.DS_Store` are left out. To publish one of them, allow it with `exclude: ['!.env.example']`.
+
+Copies that are already in the bucket stay there, and the plugin warns about them. **Check that warning:** if a secret was published, delete the object and replace the secret.
+
+## Symbolic links are followed
+
+Links inside `localDir` were skipped, and are now uploaded. A link that points outside `localDir` is an error until you add its folder to `allowedLinkTargets`.

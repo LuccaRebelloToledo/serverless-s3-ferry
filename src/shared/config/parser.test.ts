@@ -300,6 +300,23 @@ describe('parseBucketConfig', () => {
     ).toThrow('enabled must be true or false');
   });
 
+  it.each(['exclude', 'allowedLinkTargets'])(
+    'reads %s as a list of text',
+    (option) => {
+      const base = { bucketName: 'bucket-b', localDir: '.' };
+      expect(parseBucketConfig(base)).toHaveProperty(option, []);
+      expect(parseBucketConfig({ ...base, [option]: ['a'] })).toHaveProperty(
+        option,
+        ['a'],
+      );
+      for (const value of ['a', [1], ['']]) {
+        expect(() => parseBucketConfig({ ...base, [option]: value })).toThrow(
+          `${option} must be a list of text values`,
+        );
+      }
+    },
+  );
+
   it('defaults preCommandTimeout to 10 minutes', () => {
     const base = { bucketName: 'bucket-b', localDir: '.' };
     expect(parseBucketConfig(base).preCommandTimeout).toBe(600);

@@ -135,7 +135,9 @@ resources:
 |--------|------|---------|-------------|
 | `bucketName` | string | — | Target S3 bucket name (required unless `bucketNameKey`) |
 | `bucketNameKey` | string | — | CloudFormation output key resolving to bucket name |
-| `localDir` | string | — | Local directory to sync (required). Must exist when `deleteRemoved` is `true`, except offline |
+| `localDir` | string | — | Local directory to sync (required). When `deleteRemoved` is `true`, sync stops before any change if it is missing, has files that can't be read, or is empty while the bucket is not |
+| `exclude` | string[] | `[]` | Files to leave out, with the rules of `.gitignore`. See [Excluded files](#excluded-files) |
+| `allowedLinkTargets` | string[] | `[]` | Folders outside `localDir` that symbolic links may point to, relative to the service directory. See [Symbolic links](#symbolic-links) |
 | `bucketPrefix` | string | `''` | Folder in the bucket for uploaded files. `assets` and `assets/` are the same. Omit it to use the whole bucket |
 | `deleteRemoved` | boolean | `true` | Delete S3 objects absent from `localDir` |
 | `acl` | string | `'private'` | S3 object ACL |
@@ -306,6 +308,34 @@ These limits are [enforced by Amazon S3](https://docs.aws.amazon.com/AmazonS3/la
 | Maximum part size | 5 GiB |
 | Maximum parts per upload | 10,000 |
 | Maximum object size | ~48.8 TiB (10,000 parts x 5 GiB) |
+
+### Excluded files
+
+These are never uploaded, because they often hold secrets: `.env`, `.env.*`, `.npmrc`, `.git`, `.aws/` and `.ssh/`. `.DS_Store` is left out too. Use `exclude` to add patterns, and `!` to allow a file again:
+
+```yaml
+exclude:
+  - '*.map' # any folder
+  - '/drafts/' # only the drafts folder in the root of localDir
+  - '!.env.example'
+```
+
+The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded.
+
+Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
+
+### Symbolic links
+
+Links that stay inside `localDir` are followed. A link that points outside stops the sync, because it could publish files you did not mean to. If the content can be public, allow the folder:
+
+```yaml
+- bucketName: my-site
+  localDir: apps/web/dist
+  allowedLinkTargets:
+    - packages/ui/assets # apps/web/dist/ui links here
+```
+
+`localDir` can be a link itself, and can be outside the service directory, as in `../../apps/web/dist`. Neither needs `allowedLinkTargets`.
 
 ### Stage-scoped file params
 

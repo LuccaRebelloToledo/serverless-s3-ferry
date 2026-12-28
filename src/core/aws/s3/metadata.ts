@@ -8,7 +8,6 @@ import {
   extractMetaParams,
   type FileToSync,
   getLocalFiles,
-  IGNORED_FILES,
   ONLY_FOR_STAGE_KEY,
   type ParamEntry,
   type Plugin,
@@ -58,7 +57,7 @@ export async function syncDirectoryMetadata(
   const resolvedLocalDirPrefix = resolvedLocalDir + path.sep;
 
   const fileMap = new Map<string, FileToSync>();
-  const ignored = new Set<string>(IGNORED_FILES);
+  const ignored = new Set<string>();
   const files = options.localFiles ?? getLocalFiles({ dir: localDir, log });
 
   for (const param of params) {

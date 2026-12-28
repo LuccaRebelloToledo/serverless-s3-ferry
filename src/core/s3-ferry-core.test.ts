@@ -448,6 +448,151 @@ describe('S3FerryCore', () => {
       ).toBe('assets/');
     });
 
+    it('calls S3 for no bucket when a file cannot be read', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'dist', 'private'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'index.html'), 'content');
+      fs.chmodSync(path.join(tmpDir, 'dist', 'private'), 0o000);
+      const core = createCore([
+        { bucketName: 'first-bucket', localDir: 'dist', exclude: ['private'] },
+        { bucketName: TEST_BUCKET, localDir: 'dist' },
+      ]);
+
+      try {
+        await expect(core.sync()).rejects.toThrow(
+          `cannot read ${path.join(tmpDir, 'dist', 'private')}`,
+        );
+      } finally {
+        fs.chmodSync(path.join(tmpDir, 'dist', 'private'), 0o755);
+      }
+
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+
+    it('uploads the rest when a file cannot be read and deleteRemoved is false', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.symlinkSync('missing', path.join(tmpDir, 'broken'));
+      const core = createCore(
+        [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
+        logging,
+      );
+
+      await core.sync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+      expect(logging.log.error).toHaveBeenCalledWith(
+        expect.stringContaining('broken'),
+      );
+    });
+
+    it('rejects an empty localDir when the bucket has files, before changing any bucket', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'full'));
+      fs.writeFileSync(path.join(tmpDir, 'full', 'index.html'), 'content');
+      fs.mkdirSync(path.join(tmpDir, 'empty'));
+      fs.writeFileSync(path.join(tmpDir, 'empty', '.DS_Store'), 'junk');
+      const core = createCore([
+        { bucketName: 'first-bucket', localDir: 'full' },
+        { bucketName: TEST_BUCKET, localDir: 'empty' },
+      ]);
+
+      await expect(core.sync()).rejects.toThrow(
+        `localDir '${path.join(tmpDir, 'empty')}' has no files to upload`,
+      );
+
+      expect(uploadedKeys('first-bucket')).toEqual([]);
+      expect(deletedKeys()).toEqual([]);
+    });
+
+    it('accepts an empty localDir when the bucket is empty or nothing would be deleted', async () => {
+      s3Mock.on(ListObjectsV2Command, { Bucket: TEST_BUCKET }).resolves({
+        Contents: [{ Key: '.env', ETag: '"old"' }],
+      });
+      const core = createCore([
+        { bucketName: TEST_BUCKET, localDir: '.' },
+        { bucketName: 'first-bucket', localDir: '.', deleteRemoved: false },
+      ]);
+
+      await expect(core.sync()).resolves.toBeUndefined();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
+    it('deletes nothing for an empty localDir when offline', async () => {
+      const core = createCore([{ bucketName: TEST_BUCKET, localDir: '.' }]);
+      core.setOffline();
+
+      await expect(core.sync()).resolves.toBeUndefined();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
+    it('keeps remote files that match exclude and warns about them', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: ['.env', 'app.js.map', 'old.js'].map((Key) => ({
+          Key: `site/${Key}`,
+          ETag: '"old"',
+        })),
+      });
+      const core = createCore(
+        [
+          {
+            bucketName: TEST_BUCKET,
+            localDir: '.',
+            bucketPrefix: 'site',
+            exclude: ['*.map'],
+          },
+        ],
+        logging,
+      );
+
+      await core.sync();
+
+      expect(deletedKeys()).toEqual(['site/old.js']);
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/site\/\.env, site\/app\.js\.map/),
+      );
+    });
+
+    it('applies exclude per entry when entries share a localDir', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'app.js'), 'content');
+      fs.writeFileSync(path.join(tmpDir, 'app.js.map'), 'content');
+      const params = [{ '*': { CacheControl: 'no-cache' } }];
+      const core = createCore([
+        { bucketName: 'first-bucket', localDir: '.', params },
+        { bucketName: TEST_BUCKET, localDir: '.', params, exclude: ['*.map'] },
+      ]);
+
+      await core.performFullSync();
+
+      expect(uploadedKeys('first-bucket').sort()).toEqual([
+        'app.js',
+        'app.js.map',
+      ]);
+      expect(uploadedKeys()).toEqual(['app.js']);
+      const copied = s3Mock
+        .commandCalls(CopyObjectCommand)
+        .map((call) => call.args[0].input.CopySource);
+      expect(copied).not.toContain(`${TEST_BUCKET}/app.js.map`);
+    });
+
+    it('resolves allowedLinkTargets from the service directory', async () => {
+      fs.mkdirSync(path.join(tmpDir, 'dist'));
+      fs.mkdirSync(path.join(tmpDir, 'shared'));
+      fs.writeFileSync(path.join(tmpDir, 'shared', 'logo.svg'), 'content');
+      fs.symlinkSync('../shared', path.join(tmpDir, 'dist', 'img'));
+      const entry = { bucketName: TEST_BUCKET, localDir: 'dist' };
+
+      await expect(createCore([entry]).sync()).rejects.toThrow(
+        'allowedLinkTargets',
+      );
+      expect(s3Mock.calls()).toHaveLength(0);
+
+      await createCore([{ ...entry, allowedLinkTargets: ['shared'] }]).sync();
+      expect(uploadedKeys()).toEqual(['img/logo.svg']);
+    });
+
     it('ignores a disabled entry whose localDir does not exist', async () => {
       const core = createCore([
         {

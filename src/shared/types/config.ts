@@ -20,6 +20,8 @@ export interface BucketSyncConfig {
   bucketPrefix: string;
   acl: ObjectCannedACL;
   enabled: boolean;
+  exclude: string[];
+  allowedLinkTargets: string[];
   deleteRemoved: boolean;
   defaultContentType?: string;
   preCommand?: string;
