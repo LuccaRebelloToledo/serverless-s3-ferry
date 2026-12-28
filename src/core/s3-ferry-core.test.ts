@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import {
   CopyObjectCommand,
   DeleteObjectsCommand,
@@ -16,6 +17,7 @@ import {
   ConfigValidationError,
   type Plugin,
   type RawBucketConfig,
+  S3FerryError,
 } from '@shared';
 import {
   mockAwsIam,
@@ -262,73 +264,115 @@ describe('S3FerryCore', () => {
       const core = createCore([
         {
           bucketName: 'first-bucket',
-          localDir: 'dist',
-          preCommand: `mkdir "${tmpDir}/dist"`,
+          localDir: 'first',
+          preCommand: `mkdir "${tmpDir}/first"`,
         },
-        { bucketName: TEST_BUCKET, localDir: 'dist', preCommand: 'exit 1' },
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'second',
+          preCommand: 'TOKEN=secret && exit 3',
+        },
       ]);
 
-      await expect(core.sync()).rejects.toThrow('exit 1');
+      const error = await core.sync().catch((err: unknown) => err);
 
+      expect(error).toBeInstanceOf(S3FerryError);
+      expect(String(error)).toContain(
+        "preCommand for localDir 'second' failed with exit code 3",
+      );
+      // The command can contain secrets and errors end up in CI logs
+      expect(inspect(error)).not.toContain('secret');
       expect(s3Mock.calls()).toHaveLength(0);
     });
 
-    it('keeps files that a later preCommand builds inside another localDir', async () => {
+    it('stops a preCommand that exceeds preCommandTimeout', async () => {
+      const core = createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: 'exec sleep 5',
+          preCommandTimeout: 1,
+        },
+      ]);
+
+      await expect(core.sync()).rejects.toThrow(
+        "preCommand for localDir 'dist' exceeded preCommandTimeout (1 seconds)",
+      );
+    });
+
+    it('reports the signal that stopped a preCommand', async () => {
+      const core = createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: 'kill -TERM $$',
+        },
+      ]);
+
+      await expect(core.sync()).rejects.toThrow('failed with SIGTERM');
+    });
+
+    it('runs preCommand in the service directory', async () => {
+      const core = createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: 'dist',
+          preCommand: 'mkdir dist && echo new > dist/index.html',
+        },
+      ]);
+
+      await core.sync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+    });
+
+    it.each([
+      ['the same localDir', 'dist', './dist/'],
+      ['a localDir inside another', 'dist', 'dist/admin'],
+      ['a localDir around another', 'dist/admin', 'dist'],
+    ])(
+      'rejects before running anything when different preCommands build %s',
+      async (_, first, second) => {
+        const core = createCore([
+          {
+            bucketName: 'first-bucket',
+            localDir: first,
+            preCommand: 'touch first-ran',
+          },
+          {
+            bucketName: TEST_BUCKET,
+            localDir: second,
+            preCommand: 'touch second-ran',
+          },
+        ]);
+
+        await expect(core.sync()).rejects.toThrow(
+          `different preCommands build '${first}' and '${second}'`,
+        );
+
+        expect(fs.readdirSync(tmpDir)).toEqual([]);
+        expect(s3Mock.calls()).toHaveLength(0);
+      },
+    );
+
+    it('accepts different preCommands for directories with a common name start', async () => {
       const core = createCore([
         {
           bucketName: 'first-bucket',
           localDir: 'dist',
-          preCommand: `mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/index.html"`,
+          preCommand: 'mkdir dist && echo a > dist/a.js',
         },
         {
           bucketName: TEST_BUCKET,
-          localDir: 'dist/admin',
-          preCommand: `mkdir "${tmpDir}/dist/admin" && echo new > "${tmpDir}/dist/admin/app.js"`,
+          localDir: 'dist-admin',
+          preCommand: 'mkdir dist-admin && echo b > dist-admin/b.js',
         },
       ]);
-      s3Mock.on(ListObjectsV2Command, { Bucket: 'first-bucket' }).resolves({
-        Contents: [{ Key: 'admin/app.js', ETag: '"old"' }],
-      });
-      s3Mock
-        .on(ListObjectsV2Command, { Bucket: TEST_BUCKET })
-        .resolves({ Contents: [] });
 
       await core.sync();
 
-      expect(uploadedKeys('first-bucket').sort()).toEqual([
-        'admin/app.js',
-        'index.html',
-      ]);
-      expect(deletedKeys()).toEqual([]);
-    });
-
-    it('deletes nothing when different preCommands build the same localDir', async () => {
-      const build = (file: string) =>
-        `rm -rf "${tmpDir}/dist" && mkdir "${tmpDir}/dist" && echo new > "${tmpDir}/dist/${file}"`;
-      const logging = mockLogging();
-      const core = createCore(
-        [
-          {
-            bucketName: 'first-bucket',
-            localDir: 'dist',
-            preCommand: build('a.js'),
-          },
-          {
-            bucketName: TEST_BUCKET,
-            localDir: './dist/',
-            preCommand: build('b.js'),
-          },
-        ],
-        logging,
-      );
-
-      await core.sync();
-
-      expect(deletedKeys()).toEqual([]);
-      expect(logging.log.warning).toHaveBeenCalledTimes(1);
-      expect(logging.log.warning).toHaveBeenCalledWith(
-        expect.stringContaining('No remote files will be deleted'),
-      );
+      expect(uploadedKeys('first-bucket')).toEqual(['a.js']);
+      expect(uploadedKeys()).toEqual(['b.js']);
     });
 
     it('still deletes removed files when entries share the same preCommand', async () => {
@@ -341,6 +385,49 @@ describe('S3FerryCore', () => {
       await core.sync();
 
       expect(deletedKeys()).toEqual(['removed.js', 'removed.js']);
+    });
+
+    it('neither runs nor resolves a disabled entry', async () => {
+      const getStackName = vi.fn(() => 'stack');
+      const logging = mockLogging();
+      const core = new S3FerryCore({
+        provider: mockProvider({
+          naming: { getStackName },
+        }) as unknown as AwsProviderExtended,
+        rawConfig: [
+          {
+            bucketNameKey: 'NotDeployed',
+            localDir: 'dist',
+            enabled: 'false' as unknown as boolean,
+            preCommand: 'touch ran',
+            bucketTags: { env: 'dev' },
+          },
+        ],
+        servicePath: tmpDir,
+        log: logging.log,
+        progress: logging.progress,
+      });
+
+      await core.performFullSync();
+      await core.clear();
+
+      expect(getStackName).not.toHaveBeenCalled();
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+
+    it('keeps sibling prefixes when bucketPrefix has no trailing slash', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      const core = createCore([
+        { bucketName: TEST_BUCKET, localDir: '.', bucketPrefix: 'assets' },
+      ]);
+
+      await core.sync();
+
+      expect(uploadedKeys()).toEqual(['assets/index.html']);
+      expect(
+        s3Mock.commandCalls(ListObjectsV2Command)[0]?.args[0].input.Prefix,
+      ).toBe('assets/');
     });
 
     it('ignores a disabled entry whose localDir does not exist', async () => {

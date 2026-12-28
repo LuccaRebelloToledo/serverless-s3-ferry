@@ -11,6 +11,10 @@ import {
 import { describe, expect, it } from 'vitest';
 
 describe('getBucketConfigs', () => {
+  it('returns null when custom.s3Ferry is missing', () => {
+    expect(getBucketConfigs(undefined)).toBeNull();
+  });
+
   it('returns array input as-is', () => {
     const input = [{ bucketName: 'bucket-a', localDir: '.' }];
     expect(getBucketConfigs(input)).toBe(input);
@@ -227,6 +231,68 @@ describe('parseBucketConfig', () => {
       }),
     ).toThrow(ConfigValidationError);
   });
+
+  it.each([
+    ['assets', 'assets/'],
+    ['assets/', 'assets/'],
+    ['/assets/js', 'assets/js/'],
+    ['assets//', 'assets/'],
+    ['/', ''],
+    ['', ''],
+  ])('normalizes bucketPrefix %j to %j', (bucketPrefix, expected) => {
+    const result = parseBucketConfig({
+      bucketName: 'bucket-b',
+      localDir: '.',
+      bucketPrefix,
+    });
+    expect(result.bucketPrefix).toBe(expected);
+  });
+
+  // Values from `--param` and `${env:}` are always strings
+  it.each([
+    [true, true],
+    [false, false],
+    ['true', true],
+    ['false', false],
+    ['False', false],
+  ])('reads %j as the boolean %j', (value, expected) => {
+    const result = parseBucketConfig({
+      bucketName: 'bucket-b',
+      localDir: '.',
+      enabled: value as boolean,
+      deleteRemoved: value as boolean,
+    });
+    expect(result.enabled).toBe(expected);
+    expect(result.deleteRemoved).toBe(expected);
+  });
+
+  it.each(['no', '', 0, {}])('rejects %j as a boolean', (value) => {
+    const base = { bucketName: 'bucket-b', localDir: '.' };
+    expect(() =>
+      parseBucketConfig({ ...base, deleteRemoved: value as boolean }),
+    ).toThrow('deleteRemoved must be true or false');
+    expect(() =>
+      parseBucketConfig({ ...base, enabled: value as boolean }),
+    ).toThrow('enabled must be true or false');
+  });
+
+  it('defaults preCommandTimeout to 10 minutes', () => {
+    const base = { bucketName: 'bucket-b', localDir: '.' };
+    expect(parseBucketConfig(base).preCommandTimeout).toBe(600);
+    expect(
+      parseBucketConfig({ ...base, preCommandTimeout: 30 }).preCommandTimeout,
+    ).toBe(30);
+  });
+
+  it.each([0, 1.5, '60'])('rejects preCommandTimeout %j', (value) => {
+    expect(() =>
+      parseBucketConfig({
+        bucketName: 'bucket-b',
+        localDir: '.',
+        preCommandTimeout: value as number,
+      }),
+    ).toThrow('preCommandTimeout must be a whole number of seconds');
+  });
 });
 
 describe('extractMetaParams', () => {
@@ -285,6 +351,12 @@ describe('getNoSync', () => {
     expect(getNoSync({ rawConfig: { noSync: 'TRUE' } })).toBe(true);
     expect(getNoSync({ rawConfig: { noSync: 'true' } })).toBe(true);
     expect(getNoSync({ rawConfig: { noSync: 'True' } })).toBe(true);
+  });
+
+  it('rejects a value that is not a boolean', () => {
+    expect(() => getNoSync({ rawConfig: { noSync: 'yes' } })).toThrow(
+      'noSync must be true or false',
+    );
   });
 
   it('defaults to false', () => {

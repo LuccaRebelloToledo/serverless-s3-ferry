@@ -133,6 +133,20 @@ describe('compiled plugin against a local S3 server', () => {
     expect(page.ContentType).toBe('text/html');
   });
 
+  it('keeps sibling folders when the prefix has no trailing slash', async () => {
+    write('dist/index.html');
+    await putRemote('assets/old.js', 'assets-backup/keep.txt');
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', bucketPrefix: 'assets' },
+    ]);
+
+    expect(await remoteKeys()).toEqual([
+      'assets-backup/keep.txt',
+      'assets/index.html',
+    ]);
+  });
+
   it('uploads what preCommand builds and deletes only what it no longer builds', async () => {
     await putRemote('index.html', 'old.js');
 

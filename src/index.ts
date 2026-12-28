@@ -24,9 +24,10 @@ class ServerlessS3Ferry implements Plugin {
     options: S3FerryOptions,
     logging: Plugin.Logging,
   ) {
-    const rawConfig = serverless.service.custom[PLUGIN_KEY] as
+    const rawConfig = serverless.service.custom?.[PLUGIN_KEY] as
       | RawS3FerryConfig
-      | RawBucketConfig[];
+      | RawBucketConfig[]
+      | undefined;
     const servicePath = serverless.service.serverless.config.servicePath;
     const offline = String(options.offline).toUpperCase() === TRUE_STRING;
 
@@ -97,10 +98,9 @@ class ServerlessS3Ferry implements Plugin {
       },
     };
 
-    const noSync = getNoSync({
-      rawConfig,
-      optionNoSync: options.nos3ferry,
-    });
+    // Read in the hooks, so an invalid value doesn't break unrelated commands
+    const isSyncDisabled = () =>
+      getNoSync({ rawConfig, optionNoSync: options.nos3ferry });
     const customHooks = getCustomHooks(rawConfig);
     const customHookEntries = Object.fromEntries(
       customHooks.map((hook) => [hook, () => this.core.performFullSync()]),
@@ -108,15 +108,15 @@ class ServerlessS3Ferry implements Plugin {
 
     this.hooks = {
       'after:deploy:deploy': async () => {
-        if (noSync) return;
+        if (isSyncDisabled()) return;
         await this.core.performFullSync();
       },
       'after:offline:start:init': async () => {
-        if (noSync) return;
+        if (isSyncDisabled()) return;
         await this.core.performFullSync();
       },
       'after:offline:start': async () => {
-        if (noSync) return;
+        if (isSyncDisabled()) return;
         await this.core.performFullSync();
       },
       'before:offline:start': async () => {
@@ -126,7 +126,7 @@ class ServerlessS3Ferry implements Plugin {
         this.core.setOffline();
       },
       'before:remove:remove': async () => {
-        if (noSync) return;
+        if (isSyncDisabled()) return;
         await this.core.clear();
       },
       's3ferry:sync': async () => {

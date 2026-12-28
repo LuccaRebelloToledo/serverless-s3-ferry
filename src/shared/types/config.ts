@@ -23,6 +23,7 @@ export interface BucketSyncConfig {
   deleteRemoved: boolean;
   defaultContentType?: string;
   preCommand?: string;
+  preCommandTimeout: number;
   params: ParamEntry[];
   bucketTags?: S3Params;
   multipartThreshold?: number;

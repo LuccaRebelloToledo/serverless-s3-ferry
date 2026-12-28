@@ -145,6 +145,37 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
+  describe('without custom.s3Ferry', () => {
+    it('loads and logs an error on deploy', async () => {
+      const logging = mockLogging();
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(undefined as unknown as RawS3FerryConfig, tmpDir),
+        {} as S3FerryOptions,
+        logging,
+      );
+
+      await plugin.hooks['after:deploy:deploy']?.();
+
+      expect(logging.log.error).toHaveBeenCalledWith(
+        expect.stringContaining('requires at least one configuration entry'),
+      );
+    });
+
+    it('loads when the service has no custom section', () => {
+      const serverless = mockServerless([], tmpDir);
+      Object.assign(serverless.service, { custom: undefined });
+
+      expect(
+        () =>
+          new ServerlessS3Ferry(
+            serverless,
+            {} as S3FerryOptions,
+            mockLogging(),
+          ),
+      ).not.toThrow();
+    });
+  });
+
   describe('sync()', () => {
     it('uploads files to S3', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
@@ -304,7 +335,8 @@ describe('ServerlessS3Ferry', () => {
 
         expect(execSyncSpy).toHaveBeenCalledWith('echo test', {
           stdio: 'inherit',
-          timeout: 120_000,
+          cwd: tmpDir,
+          timeout: 600_000,
         });
       } finally {
         execSyncSpy.mockRestore();

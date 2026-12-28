@@ -23,17 +23,18 @@ import {
   getLocalFiles,
   IS_OFFLINE_ENV,
   isReadableDirectory,
+  isSameOrNested,
   type Plugin,
-  PRE_COMMAND_TIMEOUT,
   parseBucketConfig,
   type RawBucketConfig,
   type RawS3FerryConfig,
+  S3FerryError,
   type Tag,
 } from '@shared';
 
 export interface S3FerryCoreOptions {
   provider: AwsProviderExtended;
-  rawConfig: RawS3FerryConfig | RawBucketConfig[];
+  rawConfig: RawS3FerryConfig | RawBucketConfig[] | undefined;
   servicePath: string;
   log: Plugin.Logging['log'];
   progress: Plugin.Logging['progress'];
@@ -49,7 +50,7 @@ interface ResolvedBucket {
 
 export class S3FerryCore {
   private readonly provider: AwsProviderExtended;
-  private readonly rawConfig: RawS3FerryConfig | RawBucketConfig[];
+  private readonly rawConfig: RawS3FerryConfig | RawBucketConfig[] | undefined;
   private readonly servicePath: string;
   private readonly log: Plugin.Logging['log'];
   private readonly progress: Plugin.Logging['progress'];
@@ -95,11 +96,11 @@ export class S3FerryCore {
     localFilesCache = new Map<string, string[]>(),
   ): Promise<void> {
     // Local directories that can't tell which remote files were removed
-    let keepRemoteDirs = new Set<string>();
+    const keepRemoteDirs = new Set<string>();
 
     return this.forEachBucket({
       prepare: (buckets) => {
-        keepRemoteDirs = this.findAmbiguousDirs(buckets);
+        this.rejectConflictingBuilds(buckets);
         this.prepareLocalFiles(buckets, localFilesCache, keepRemoteDirs);
       },
       taskMessage: this.bucket
@@ -109,8 +110,6 @@ export class S3FerryCore {
       invokedAsCommand,
       successMessage: 'Synced files to S3 buckets',
       process: async ({ config, bucketName }) => {
-        if (!config.enabled) return;
-
         const localDir = this.getLocalDir(config);
 
         const bucketProgress = this.progress.create({
@@ -174,8 +173,6 @@ export class S3FerryCore {
         'No configuration found for serverless-s3-ferry, skipping removal...',
       successMessage: 'Removed objects from S3 buckets',
       process: async ({ config, bucketName }) => {
-        if (!config.enabled) return;
-
         const bucketProgress = this.progress.create({
           message: `${bucketName}: removing files with prefix ${config.bucketPrefix} (0%)`,
         });
@@ -205,7 +202,7 @@ export class S3FerryCore {
       invokedAsCommand,
       successMessage: 'Synced bucket metadata',
       process: async ({ config, bucketName }) => {
-        if (!config.enabled || config.params.length === 0) return;
+        if (config.params.length === 0) return;
 
         const localDir = this.getLocalDir(config);
         const localFiles = this.getCachedLocalFiles({
@@ -274,27 +271,52 @@ export class S3FerryCore {
     });
   }
 
-  // When different preCommands build the same localDir, only the last build is
-  // left. Deleting what it lacks would remove the files of the other builds.
-  private findAmbiguousDirs(buckets: ResolvedBucket[]): Set<string> {
-    const commandByDir = new Map<string, string>();
-    const ambiguousDirs = new Set<string>();
+  // Only the last build is left in a directory, so the other buckets would get
+  // the wrong files and lose their own
+  private rejectConflictingBuilds(buckets: ResolvedBucket[]): void {
+    const builds = buckets.filter(({ config }) => config.preCommand);
 
-    for (const { config } of buckets) {
-      if (!config.enabled || !config.preCommand) continue;
-
-      const localDir = this.getLocalDir(config);
-      const command = commandByDir.get(localDir) ?? config.preCommand;
-      commandByDir.set(localDir, command);
-      if (command !== config.preCommand) ambiguousDirs.add(localDir);
+    for (const [index, { config: first }] of builds.entries()) {
+      for (const { config: second } of builds.slice(index + 1)) {
+        if (
+          first.preCommand !== second.preCommand &&
+          isSameOrNested(this.getLocalDir(first), this.getLocalDir(second))
+        ) {
+          throw new ConfigValidationError(
+            `Invalid custom.s3Ferry: different preCommands build '${first.localDir}' and '${second.localDir}'. Use separate directories or a single command`,
+          );
+        }
+      }
     }
+  }
 
-    for (const localDir of ambiguousDirs) {
-      this.log.warning(
-        `Different preCommands build ${localDir}, so every bucket gets the last build. No remote files will be deleted. Use a different localDir for each build`,
+  private runPreCommand(config: BucketSyncConfig, command: string): void {
+    const commandProgress = this.progress.create({
+      message: `${this.getLocalDir(config)}: running pre-command...`,
+    });
+    try {
+      child_process.execSync(command, {
+        cwd: this.servicePath,
+        stdio: 'inherit',
+        timeout: config.preCommandTimeout * 1000,
+      });
+    } catch (err: unknown) {
+      // The original error repeats the command, which can contain secrets
+      const { code, signal, status } = err as {
+        code?: string;
+        signal?: string | null;
+        status?: number | null;
+      };
+      const reason =
+        code === 'ETIMEDOUT'
+          ? `exceeded preCommandTimeout (${config.preCommandTimeout} seconds)`
+          : `failed with ${signal ?? `exit code ${status}`}`;
+      throw new S3FerryError(
+        `preCommand for localDir '${config.localDir}' ${reason}`,
       );
+    } finally {
+      commandProgress.remove();
     }
-    return ambiguousDirs;
   }
 
   private getLocalDir(config: BucketSyncConfig): string {
@@ -309,30 +331,12 @@ export class S3FerryCore {
     cache: Map<string, string[]>,
     keepRemoteDirs: Set<string>,
   ): void {
-    const entries = buckets
-      .filter(({ config }) => config.enabled)
-      .map(({ config }) => ({
-        config,
-        localDir: this.getLocalDir(config),
-      }));
-
-    for (const { config, localDir } of entries) {
-      if (!config.preCommand) continue;
-
-      const commandProgress = this.progress.create({
-        message: `${localDir}: running pre-command...`,
-      });
-      try {
-        child_process.execSync(config.preCommand, {
-          stdio: 'inherit',
-          timeout: PRE_COMMAND_TIMEOUT,
-        });
-      } finally {
-        commandProgress.remove();
-      }
+    for (const { config } of buckets) {
+      if (config.preCommand) this.runPreCommand(config, config.preCommand);
     }
 
-    for (const { config, localDir } of entries) {
+    for (const { config } of buckets) {
+      const localDir = this.getLocalDir(config);
       if (config.deleteRemoved && !isReadableDirectory(localDir)) {
         // `sls offline start` must keep working before the first build
         if (!this.isOffline()) {
@@ -431,11 +435,13 @@ export class S3FerryCore {
     if (!rawBuckets) return null;
 
     return Promise.all(
-      rawBuckets.map(async (raw) => {
-        const config = parseBucketConfig(raw);
-        const bucketName = await this.getBucketName(config);
-        return { config, bucketName };
-      }),
+      rawBuckets
+        .map(parseBucketConfig)
+        .filter((config) => config.enabled)
+        .map(async (config) => ({
+          config,
+          bucketName: await this.getBucketName(config),
+        })),
     );
   }
 
