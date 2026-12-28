@@ -62,7 +62,8 @@ plugins:
 
 | serverless-s3-ferry | Serverless Framework | Node.js    |
 | ------------------- | -------------------- | ---------- |
-| >= v2.0.0           | v4.x                 | >= 22.0.0  |
+| >= v3.0.0           | v4.x                 | >= 24.0.0  |
+| v2.x                | v4.x                 | >= 22.12.0 |
 
 ## Configuration
 

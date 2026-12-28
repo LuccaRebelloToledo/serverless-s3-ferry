@@ -1,16 +1,12 @@
-import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    alias: {
-      '@shared': path.resolve(import.meta.dirname, 'src/shared'),
-      '@core': path.resolve(import.meta.dirname, 'src/core'),
-    },
+    tsconfigPaths: true,
   },
   test: {
     include: ['src/**/*.test.ts'],
-    environment: 'node',
+    restoreMocks: true,
     coverage: {
       include: ['src/**/*.ts'],
       exclude: [
@@ -20,6 +16,12 @@ export default defineConfig({
         'src/core/**/index.ts',
         'src/shared/types/*.ts',
       ],
+      thresholds: {
+        statements: 100,
+        branches: 100,
+        functions: 100,
+        lines: 100,
+      },
     },
   },
 });

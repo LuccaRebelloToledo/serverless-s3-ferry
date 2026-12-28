@@ -23,7 +23,7 @@ Thanks for your interest in contributing! This guide will help you get started.
 This project uses [Biome](https://biomejs.dev/) for linting and formatting. Run the linter with:
 
 ```sh
-npm run check
+npm run lint
 ```
 
 [Husky](https://typicode.github.io/husky/) pre-commit hooks are configured to run lint-staged automatically, so linting is enforced on every commit.
@@ -49,7 +49,7 @@ npm run test:watch
 1. Create a feature branch from `main`
 2. Make your changes
 3. Ensure all tests pass (`npm test`)
-4. Ensure the linter is clean (`npm run check`)
+4. Ensure the linter is clean (`npm run lint`)
 5. Open a pull request against `main`
 
 ## Reporting Issues
