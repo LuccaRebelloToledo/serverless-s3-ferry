@@ -322,7 +322,7 @@ exclude:
 
 The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
 
-A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that have no folder path, such as `*.pem` or `private/`. Use that kind of pattern to protect files there.
+A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that match in any folder, such as `*.pem`, `private/` or `**/private/*`. A pattern with a fixed path, such as `/ui/private/`, only describes `localDir`.
 
 Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
 

@@ -239,20 +239,30 @@ describe('local files', () => {
     expect(hidden.sort()).toEqual(['config.txt', 'data.txt']);
   });
 
-  it.each(['*.pem', '**/*.pem', '/**/*.pem', '**/**/*.pem'])(
-    'applies %s to files in allowed folders',
-    (pattern) => {
-      write('shared/server.pem');
-      link('../shared/server.pem', 'data.txt');
+  it.each([
+    '*.pem',
+    '**/*.pem',
+    '/**/*.pem',
+    '**/**/*.pem',
+    'private/',
+    '**/private/',
+    '**/private/**',
+    '**/private/*',
+    '**/private/server.pem',
+    '**',
+    '/**',
+  ])('applies %s to files in allowed folders', (pattern) => {
+    write('shared/private/server.pem');
+    link('../shared/private/server.pem', 'data.txt');
 
-      expect(
-        scan({
-          allowedLinkTargets: [path.join(root, 'shared')],
-          exclude: [pattern],
-        }),
-      ).toMatchObject({ files: [], hidden: ['data.txt'] });
-    },
-  );
+    // Allows the link's own name, so only the real path can match
+    expect(
+      scan({
+        allowedLinkTargets: [path.join(root, 'shared')],
+        exclude: [pattern, '!/data.txt'],
+      }),
+    ).toMatchObject({ files: [], hidden: ['data.txt'] });
+  });
 
   it.each([
     [['packages', 'packages/ui/dist']],

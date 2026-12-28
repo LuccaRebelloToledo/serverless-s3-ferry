@@ -67,14 +67,14 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
 }
 
 /**
- * Same, for files in the folders of allowedLinkTargets. Patterns with a folder
- * path describe localDir, so they don't apply there.
+ * Same, for files in the folders of allowedLinkTargets. Patterns that
+ * start at the root describe localDir, so they don't apply there.
  */
 export function createOutsideExcludeMatcher(
   patterns: string[],
 ): ExcludeMatcher {
-  // `**/name` has no folder path: it means any folder, like `name`
+  // Patterns that match in any folder start with `**` or have no folder path
   return createExcludeMatcher(
-    patterns.filter((pattern) => /^!?(\/?(\*\*\/)+)?[^/]+\/?$/.test(pattern)),
+    patterns.filter((pattern) => /^!?(\/?\*\*(\/|$)|[^/]+\/?$)/.test(pattern)),
   );
 }
