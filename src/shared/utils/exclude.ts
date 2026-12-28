@@ -15,10 +15,10 @@ interface Rule {
 function parseRule(pattern: string, ignoreCase: boolean): Rule {
   const allows = pattern.startsWith('!');
   const onlyDirectories = pattern.endsWith('/');
-  const glob = pattern.slice(
-    allows ? 1 : 0,
-    onlyDirectories ? -1 : pattern.length,
-  );
+  // The same accented name can be stored in two forms, NFC and NFD
+  const glob = pattern
+    .normalize('NFC')
+    .slice(allows ? 1 : 0, onlyDirectories ? -1 : undefined);
   const anchored = glob.includes('/');
 
   return {
@@ -48,7 +48,10 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
   ];
 
   return (relativePath) => {
-    const segments = relativePath.replace(/\/$/, '').split('/');
+    const segments = relativePath
+      .normalize('NFC')
+      .replace(/\/$/, '')
+      .split('/');
 
     return segments.some((_, index) => {
       const isDirectory =
@@ -65,13 +68,12 @@ export function createExcludeMatcher(patterns: string[] = []): ExcludeMatcher {
 
 /**
  * Same, for files in the folders of allowedLinkTargets. Patterns with a folder
- * path describe localDir, so only the default list and the names that `!`
- * allows again apply there.
+ * path describe localDir, so they don't apply there.
  */
 export function createOutsideExcludeMatcher(
   patterns: string[],
 ): ExcludeMatcher {
   return createExcludeMatcher(
-    patterns.filter((pattern) => /^![^/]+\/?$/.test(pattern)),
+    patterns.filter((pattern) => /^[^/]+\/?$/.test(pattern)),
   );
 }

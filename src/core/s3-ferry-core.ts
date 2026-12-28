@@ -376,6 +376,11 @@ export class S3FerryCore {
       }
       this.log.error(`serverless-s3-ferry: ${problem}`);
     }
+    if (hidden.length > 0) {
+      this.log.warning(
+        `Left out of ${localDir}, because they are links to excluded files: ${summarize(hidden)}`,
+      );
+    }
     if (unreadable.length > 0) {
       this.reportIncompleteList(config, `cannot read ${summarize(unreadable)}`);
     }

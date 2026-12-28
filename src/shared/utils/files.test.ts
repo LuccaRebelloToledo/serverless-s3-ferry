@@ -222,6 +222,55 @@ describe('local files', () => {
     expect(hidden).toEqual(['x.txt']);
   });
 
+  it('applies patterns without a folder to files in allowed folders', () => {
+    write('shared/server.pem');
+    write('shared/.env.production');
+    write('shared/.env.example');
+    link('../shared/server.pem', 'data.txt');
+    link('../shared/.env.production', 'config.txt');
+    link('../shared/.env.example', 'example.txt');
+
+    const { files, hidden } = scan({
+      allowedLinkTargets: [path.join(root, 'shared')],
+      exclude: ['*.pem', '!.env.*', '.env.production'],
+    });
+
+    expect(files).toEqual(['example.txt']);
+    expect(hidden.sort()).toEqual(['config.txt', 'data.txt']);
+  });
+
+  // Names are listed in order, so the second link is seen before or after
+  it.each(['a-link', 'z-link'])(
+    'hides an excluded folder reached through a second link named %s',
+    (name) => {
+      write('packages/ui/private/key.txt');
+      write('packages/ui/logo.svg');
+      link('../packages/ui', 'ui');
+      link('ui/private', name);
+
+      const { files, hidden } = scan({
+        allowedLinkTargets: [path.join(root, 'packages')],
+        exclude: ['/ui/private/'],
+      });
+
+      expect(files).toEqual(['ui/logo.svg']);
+      expect(hidden).toEqual([`${name}/key.txt`]);
+    },
+  );
+
+  it('keeps a folder when only a link to it is excluded', () => {
+    write('packages/ui/logo.svg');
+    link('../packages/ui', 'old');
+    link('../packages/ui', 'ui');
+
+    expect(
+      scan({
+        allowedLinkTargets: [path.join(root, 'packages')],
+        exclude: ['/old/'],
+      }).files,
+    ).toEqual(['ui/logo.svg']);
+  });
+
   it('applies a folder pattern to links by what they point to', () => {
     write('dist/docs.html');
     write('dist/folder/a.txt');

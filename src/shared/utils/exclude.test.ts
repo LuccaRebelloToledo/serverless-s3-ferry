@@ -50,6 +50,14 @@ describe('createExcludeMatcher', () => {
     expect(createExcludeMatcher([pattern])(file)).toBe(expected);
   });
 
+  it('matches accented names stored in either Unicode form', () => {
+    const composed = 'relat\u00f3rio.pdf';
+    const decomposed = 'relato\u0301rio.pdf';
+
+    expect(createExcludeMatcher([composed])(decomposed)).toBe(true);
+    expect(createExcludeMatcher([decomposed])(composed)).toBe(true);
+  });
+
   it('does not allow a file whose directory is excluded', () => {
     const isExcluded = createExcludeMatcher(['drafts/', '!public.html']);
     expect(isExcluded('drafts/public.html')).toBe(true);

@@ -320,9 +320,9 @@ exclude:
   - '!.env.example'
 ```
 
-The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't.
+The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
 
-A link to an excluded file or folder is left out too, whatever its name is.
+A link to an excluded file or folder is left out too, whatever its name is, and the plugin warns about it. In the folders of `allowedLinkTargets`, only patterns without a folder path apply, such as `*.pem` or `private/`.
 
 Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
 

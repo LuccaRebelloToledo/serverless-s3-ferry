@@ -597,6 +597,23 @@ describe('S3FerryCore', () => {
       );
     });
 
+    it('warns about files hidden by a link even when the bucket is empty', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      fs.writeFileSync(path.join(tmpDir, '.env'), 'content');
+      fs.symlinkSync('.env', path.join(tmpDir, 'config.txt'));
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+
+      await createCore(
+        [{ bucketName: TEST_BUCKET, localDir: '.' }],
+        logging,
+      ).sync();
+
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/links to excluded files: config\.txt/),
+      );
+    });
+
     it('logs a rejected link and deletes nothing when offline', async () => {
       const logging = mockLogging();
       fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
