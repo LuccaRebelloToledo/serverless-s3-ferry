@@ -138,7 +138,7 @@ describe('resolveStackOutput', () => {
         outputKey: 'BucketName',
       }),
     ).rejects.toThrow(
-      `Failed to resolve stack output 'BucketName' in stack '${TEST_STACK_NAME}'`,
+      `Output key 'BucketName' not found in stack '${TEST_STACK_NAME}'`,
     );
   });
 

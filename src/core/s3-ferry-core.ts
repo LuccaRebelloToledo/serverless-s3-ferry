@@ -7,6 +7,7 @@ import {
   createS3Client,
   deleteDirectory,
   ensureAbortIncompleteMultipartUploadRule,
+  keepsOldVersions,
   listAllObjects,
   syncDirectoryMetadata,
   updateBucketTags,
@@ -27,15 +28,26 @@ import {
   isBucketEnabled,
   isReadableDirectory,
   isSameOrNested,
+  MissingStackOutputError,
   type Plugin,
   parseBucketConfig,
+  parsePrefix,
   type RawBucketConfig,
   type RawS3FerryConfig,
   S3FerryError,
   scanLocalFiles,
   summarize,
   type Tag,
+  toS3Path,
 } from '@shared';
+import {
+  assignFolders,
+  type BucketEntry,
+  type DisabledFolder,
+  isKeptForOthers,
+  isUnder,
+  type ResolvedBucket,
+} from './bucket-folders';
 
 export interface S3FerryCoreOptions {
   provider: AwsProviderExtended;
@@ -48,11 +60,6 @@ export interface S3FerryCoreOptions {
   offline?: boolean;
 }
 
-interface ResolvedBucket {
-  config: BucketSyncConfig;
-  bucketName: string;
-}
-
 interface PreparedFiles {
   files: string[];
   /** False when the list can't tell which remote files were removed */
@@ -63,6 +70,16 @@ interface PreparedFiles {
 
 // Per entry, because entries can share a localDir and exclude different files
 type LocalFilesCache = Map<BucketSyncConfig, PreparedFiles>;
+
+type Failures = Map<ResolvedBucket, Error>;
+
+/** State shared by the steps of a full sync */
+interface FullSync {
+  buckets: ResolvedBucket[];
+  localFiles: LocalFilesCache;
+  /** Entries that failed. The next steps skip them */
+  failures: Failures;
+}
 
 export class S3FerryCore {
   private readonly provider: AwsProviderExtended;
@@ -100,26 +117,30 @@ export class S3FerryCore {
       return;
     }
 
-    const localFilesCache = new Map() as LocalFilesCache;
-    await this.sync(undefined, resolvedBuckets, localFilesCache);
-    await this.syncMetadata(undefined, resolvedBuckets, localFilesCache);
-    await this.syncBucketTags(undefined, resolvedBuckets);
+    const run: FullSync = {
+      buckets: resolvedBuckets,
+      localFiles: new Map(),
+      failures: new Map(),
+    };
+    await this.sync(undefined, run);
+    await this.syncMetadata(undefined, run);
+    await this.syncBucketTags(undefined, run);
+    throwFailures(run.failures);
   }
 
-  async sync(
-    invokedAsCommand?: boolean,
-    preResolved?: ResolvedBucket[],
-    localFilesCache = new Map() as LocalFilesCache,
-  ): Promise<void> {
+  async sync(invokedAsCommand?: boolean, run?: FullSync): Promise<void> {
+    const localFilesCache: LocalFilesCache = run?.localFiles ?? new Map();
+
     return this.forEachBucket({
       prepare: (buckets) => this.prepareLocalFiles(buckets, localFilesCache),
       taskMessage: this.bucket
         ? `Syncing directory attached to S3 bucket ${this.bucket}`
         : 'Syncing directories to S3 buckets',
-      preResolved,
+      run,
       invokedAsCommand,
       successMessage: 'Synced files to S3 buckets',
-      process: async ({ config, bucketName }) => {
+      process: async (resolved) => {
+        const { config, bucketName } = resolved;
         const localDir = this.getLocalDir(config);
 
         const bucketProgress = this.progress.create({
@@ -155,6 +176,13 @@ export class S3FerryCore {
             acl: config.acl,
             deleteRemoved: config.deleteRemoved && canDelete,
             isExcluded,
+            isForeign: (relativePath) =>
+              isUnder(
+                resolved.foreignPrefixes,
+                relativePath,
+                config.bucketPrefix,
+              ),
+            isKept: (relativePath) => isKeptForOthers(resolved, relativePath),
             defaultContentType: config.defaultContentType,
             params: paramMatchers,
             maxConcurrency: DEFAULT_MAX_CONCURRENCY,
@@ -174,13 +202,26 @@ export class S3FerryCore {
   }
 
   async clear(): Promise<void> {
+    const checkedBuckets = new Set<string>();
+
     return this.forEachBucket({
       taskMessage: 'Removing objects from S3 buckets',
       nullLog: (msg) => this.log.notice(msg),
       nullMessage:
         'No configuration found for serverless-s3-ferry, skipping removal...',
       successMessage: 'Removed objects from S3 buckets',
-      process: async ({ config, bucketName }) => {
+      process: async (resolved) => {
+        const { config, bucketName, disabledPrefixes } = resolved;
+        const keptPrefixes = config.deleteRemoved
+          ? disabledPrefixes
+          : [config.bucketPrefix];
+        for (const prefix of keptPrefixes) {
+          this.log.warning(
+            `Kept the files in ${bucketName}/${prefix}, because its entry is disabled or has deleteRemoved: false. CloudFormation can't remove a bucket that has files`,
+          );
+        }
+        if (!config.deleteRemoved) return;
+
         const bucketProgress = this.progress.create({
           message: `${bucketName}: removing files with prefix ${config.bucketPrefix} (0%)`,
         });
@@ -191,7 +232,21 @@ export class S3FerryCore {
             bucket: bucketName,
             prefix: config.bucketPrefix,
             progress: bucketProgress,
+            isKept: (relativePath) => isKeptForOthers(resolved, relativePath),
           });
+
+          if (checkedBuckets.has(bucketName)) return;
+          checkedBuckets.add(bucketName);
+          if (
+            await keepsOldVersions({
+              s3Client: this.getS3Client(),
+              bucket: bucketName,
+            })
+          ) {
+            this.log.warning(
+              `${bucketName} has versioning, so old versions of the files are still in it. CloudFormation can't remove the bucket until they are deleted`,
+            );
+          }
         } finally {
           bucketProgress.remove();
         }
@@ -201,22 +256,25 @@ export class S3FerryCore {
 
   async syncMetadata(
     invokedAsCommand?: boolean,
-    preResolved?: ResolvedBucket[],
-    localFilesCache?: LocalFilesCache,
+    run?: FullSync,
   ): Promise<void> {
     return this.forEachBucket({
       taskMessage: 'Syncing bucket metadata',
-      preResolved,
+      run,
       invokedAsCommand,
       successMessage: 'Synced bucket metadata',
-      process: async ({ config, bucketName }) => {
+      process: async (resolved) => {
+        const { config, bucketName } = resolved;
         if (config.params.length === 0) return;
 
         const localDir = this.getLocalDir(config);
         // Nothing is deleted here, so an incomplete list is only logged
         const { files } =
-          localFilesCache?.get(config) ??
-          this.listLocalFiles({ ...config, deleteRemoved: false });
+          run?.localFiles.get(config) ??
+          this.listLocalFiles({
+            ...resolved,
+            config: { ...config, deleteRemoved: false },
+          });
 
         const bucketProgress = this.progress.create({
           message: `${localDir}: sync bucket metadata to ${bucketName} (0%)`,
@@ -245,11 +303,11 @@ export class S3FerryCore {
 
   async syncBucketTags(
     invokedAsCommand?: boolean,
-    preResolved?: ResolvedBucket[],
+    run?: FullSync,
   ): Promise<void> {
     return this.forEachBucket({
       taskMessage: 'Updating bucket tags',
-      preResolved,
+      run,
       invokedAsCommand,
       successMessage: 'Updated bucket tags',
       process: async ({ config, bucketName }) => {
@@ -343,15 +401,16 @@ export class S3FerryCore {
       if (config.preCommand) this.runPreCommand(config, config.preCommand);
     }
 
-    for (const { config } of buckets) {
-      cache.set(config, this.listLocalFiles(config));
+    for (const resolved of buckets) {
+      cache.set(resolved.config, this.listLocalFiles(resolved));
     }
     await Promise.all(
       buckets.map((resolved) => this.rejectEmptyBuild(resolved, cache)),
     );
   }
 
-  private listLocalFiles(config: BucketSyncConfig): PreparedFiles {
+  private listLocalFiles(resolved: ResolvedBucket): PreparedFiles {
+    const { config, bucketName, foreignPrefixes } = resolved;
     const localDir = this.getLocalDir(config);
     const isExcludedByName = createExcludeMatcher(config.exclude);
     if (!isReadableDirectory(localDir)) {
@@ -385,8 +444,25 @@ export class S3FerryCore {
       this.reportIncompleteList(config, `cannot read ${summarize(unreadable)}`);
     }
 
+    const foreignFiles: string[] = [];
+    const ownFiles = files.filter((file) => {
+      const relativePath = toS3Path(path.relative(localDir, file));
+      const isForeign = isUnder(
+        foreignPrefixes,
+        relativePath,
+        config.bucketPrefix,
+      );
+      if (isForeign) foreignFiles.push(relativePath);
+      return !isForeign;
+    });
+    if (foreignFiles.length > 0) {
+      this.log.warning(
+        `Not uploaded from ${localDir}, because these folders in ${bucketName} belong to another entry: ${summarize(foreignFiles)}`,
+      );
+    }
+
     return {
-      files,
+      files: ownFiles,
       canDelete: unreadable.length === 0 && rejectedLinks.length === 0,
       isExcluded: (relativePath) =>
         isExcludedByName(relativePath) ||
@@ -411,9 +487,10 @@ export class S3FerryCore {
 
   // Usually a build that failed or wrote its files somewhere else
   private async rejectEmptyBuild(
-    { config, bucketName }: ResolvedBucket,
+    resolved: ResolvedBucket,
     cache: LocalFilesCache,
   ): Promise<void> {
+    const { config, bucketName } = resolved;
     const prepared = cache.get(config);
     if (!prepared || prepared.files.length > 0) return;
     if (!prepared.canDelete || !config.deleteRemoved) return;
@@ -426,7 +503,11 @@ export class S3FerryCore {
     const hasFilesToLose = remoteObjects.some(({ Key }) => {
       const relativePath = Key.slice(config.bucketPrefix.length);
       // The S3 console creates an object for the folder itself
-      return relativePath !== '' && !prepared.isExcluded(relativePath);
+      return (
+        relativePath !== '' &&
+        !prepared.isExcluded(relativePath) &&
+        !isKeptForOthers(resolved, relativePath)
+      );
     });
     if (!hasFilesToLose) return;
 
@@ -442,7 +523,7 @@ export class S3FerryCore {
     taskMessage: string;
     nullMessage?: string;
     nullLog?: (message: string) => void;
-    preResolved?: ResolvedBucket[];
+    run?: FullSync;
     process: (resolved: ResolvedBucket) => Promise<void>;
     invokedAsCommand?: boolean;
     successMessage: string;
@@ -452,13 +533,13 @@ export class S3FerryCore {
       taskMessage,
       nullMessage = 'serverless-s3-ferry requires at least one configuration entry in custom.s3Ferry',
       nullLog = (msg: string) => this.log.error(msg),
-      preResolved,
+      run,
       process,
       invokedAsCommand,
       successMessage,
     } = options;
 
-    const resolvedBuckets = preResolved ?? (await this.resolveBuckets());
+    const resolvedBuckets = run?.buckets ?? (await this.resolveBuckets());
     if (!resolvedBuckets) {
       nullLog(nullMessage);
       return;
@@ -467,12 +548,31 @@ export class S3FerryCore {
     const filteredBuckets = this.bucket
       ? resolvedBuckets.filter((rb) => rb.bucketName === this.bucket)
       : resolvedBuckets;
+    if (this.bucket && filteredBuckets.length === 0) {
+      const names = new Set(resolvedBuckets.map((rb) => rb.bucketName));
+      throw new ConfigValidationError(
+        `bucket '${this.bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
+      );
+    }
 
     const taskProgress = this.progress.create({ message: taskMessage });
 
     try {
       await prepare?.(filteredBuckets);
-      await Promise.all(filteredBuckets.map(process));
+      // Waits for every entry, so nothing keeps changing a bucket after an error
+      const failures: Failures = run?.failures ?? new Map();
+      await Promise.all(
+        filteredBuckets
+          .filter((resolved) => !failures.has(resolved))
+          .map(async (resolved) => {
+            try {
+              await process(resolved);
+            } catch (err: unknown) {
+              failures.set(resolved, err as Error);
+            }
+          }),
+      );
+      if (!run) throwFailures(failures);
 
       if (invokedAsCommand) {
         this.log.success(successMessage);
@@ -521,7 +621,7 @@ export class S3FerryCore {
     const rawBuckets = getBucketConfigs(this.rawConfig);
     if (!rawBuckets) return null;
 
-    return Promise.all(
+    const entries = await Promise.all(
       rawBuckets
         .filter(isBucketEnabled)
         .map(parseBucketConfig)
@@ -530,5 +630,103 @@ export class S3FerryCore {
           bucketName: await this.getBucketName(config),
         })),
     );
+    return assignFolders(
+      entries,
+      await this.findDisabledFolders(rawBuckets, entries),
+    );
   }
+
+  // The other entries must not delete these folders
+  private async findDisabledFolders(
+    rawBuckets: RawBucketConfig[],
+    entries: BucketEntry[],
+  ): Promise<DisabledFolder[]> {
+    if (!entries.some(({ config }) => config.deleteRemoved)) return [];
+
+    const disabled = rawBuckets.filter((raw) => !isBucketEnabled(raw));
+    const folders = await Promise.all(
+      disabled.map(async (raw) => {
+        const { prefix, problem } = readDisabledPrefix(raw);
+        // Only a folder inside another entry can be deleted by it
+        if (prefix === '') return [];
+
+        try {
+          const bucketName = await this.findDisabledBucket(raw, entries);
+          if (problem) {
+            this.log.warning(
+              `No files will be deleted in ${bucketName ?? 'any bucket'}, because the folder of a disabled entry is not known: ${problem}`,
+            );
+          }
+          return [{ bucketName, prefix }];
+        } catch (err: unknown) {
+          // Usually an entry that was never deployed. Keeping its folder would
+          // stop `sls remove` from emptying the bucket
+          if (err instanceof MissingStackOutputError) {
+            this.log.notice(
+              `The bucketNameKey '${raw.bucketNameKey}' of a disabled entry is not in the stack, so ${prefix ?? 'its folder'} is not protected from other entries`,
+            );
+            return [];
+          }
+
+          this.log.warning(
+            `Kept ${prefix ?? 'all files'} in every bucket, because the bucket of a disabled entry is not known: ${(err as Error).message}`,
+          );
+          return [{ bucketName: undefined, prefix }];
+        }
+      }),
+    );
+    return folders.flat();
+  }
+
+  /** Undefined when offline, because the key can't be looked up */
+  private async findDisabledBucket(
+    raw: RawBucketConfig,
+    entries: BucketEntry[],
+  ): Promise<string | undefined> {
+    if (raw.bucketName) {
+      if (typeof raw.bucketName === 'string') return raw.bucketName;
+      throw new ConfigValidationError('its bucketName is not text');
+    }
+    if (!raw.bucketNameKey) {
+      throw new ConfigValidationError('it has no bucketName or bucketNameKey');
+    }
+
+    // An entry with both options uses bucketName, which can be another bucket
+    const sameKey = entries.find(
+      ({ config }) =>
+        !config.bucketName && config.bucketNameKey === raw.bucketNameKey,
+    );
+    if (sameKey) return sameKey.bucketName;
+    if (this.isOffline()) return undefined;
+
+    return resolveStackOutput({
+      provider: this.provider,
+      outputKey: raw.bucketNameKey,
+    });
+  }
+}
+
+function readDisabledPrefix(raw: RawBucketConfig): {
+  prefix?: string;
+  problem?: string;
+} {
+  try {
+    return { prefix: parsePrefix(raw.bucketPrefix) };
+  } catch (err: unknown) {
+    return { problem: (err as Error).message };
+  }
+}
+
+function throwFailures(failures: Failures): void {
+  const [first] = failures.values();
+  if (!first) return;
+  if (failures.size === 1) throw first;
+
+  const lines = [...failures].map(
+    ([{ bucketName, config }, error]) =>
+      `- ${bucketName}/${config.bucketPrefix}: ${error.message}`,
+  );
+  throw new S3FerryError(
+    [`${failures.size} entries failed:`, ...lines.sort()].join('\n'),
+  );
 }

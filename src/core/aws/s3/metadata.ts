@@ -11,11 +11,11 @@ import {
   ONLY_FOR_STAGE_KEY,
   type ParamEntry,
   type Plugin,
+  runLimited,
   toS3Path,
 } from '@shared';
 import mime from 'mime';
 import { Minimatch } from 'minimatch';
-import pLimit from 'p-limit';
 import { copyObjectWithMetadata } from './copy';
 
 interface SyncMetadataOptions {
@@ -99,42 +99,37 @@ export async function syncDirectoryMetadata(
   let completedOperations = 0;
   const totalOperations = filesToSync.length;
 
-  const limit = pLimit(DEFAULT_MAX_CONCURRENCY);
-  await Promise.all(
-    filesToSync.map((file) =>
-      limit(async () => {
-        let contentType: string | undefined;
-        const detectedContentType = mime.getType(file.name);
-        if (detectedContentType !== null || defaultContentType) {
-          contentType = detectedContentType ?? defaultContentType;
-        }
+  await runLimited(filesToSync, DEFAULT_MAX_CONCURRENCY, async (file) => {
+    let contentType: string | undefined;
+    const detectedContentType = mime.getType(file.name);
+    if (detectedContentType !== null || defaultContentType) {
+      contentType = detectedContentType ?? defaultContentType;
+    }
 
-        const copySource = encodeSpecialCharacters(
-          toS3Path(file.name.replace(resolvedLocalDirPrefix, bucketDir)),
-        );
+    const copySource = encodeSpecialCharacters(
+      toS3Path(file.name.replace(resolvedLocalDirPrefix, bucketDir)),
+    );
 
-        const key = encodeSpecialCharacters(
-          toS3Path(
-            file.name.replace(
-              resolvedLocalDirPrefix,
-              normalizedPrefix ? `${normalizedPrefix.replace(/^\//, '')}/` : '',
-            ),
-          ),
-        );
+    const key = encodeSpecialCharacters(
+      toS3Path(
+        file.name.replace(
+          resolvedLocalDirPrefix,
+          normalizedPrefix ? `${normalizedPrefix.replace(/^\//, '')}/` : '',
+        ),
+      ),
+    );
 
-        await copyObjectWithMetadata({
-          s3Client,
-          bucket,
-          copySource,
-          key,
-          acl,
-          contentType,
-          extraParams: file.params,
-        });
+    await copyObjectWithMetadata({
+      s3Client,
+      bucket,
+      copySource,
+      key,
+      acl,
+      contentType,
+      extraParams: file.params,
+    });
 
-        completedOperations++;
-        tracker.update(completedOperations, totalOperations);
-      }),
-    ),
-  );
+    completedOperations++;
+    tracker.update(completedOperations, totalOperations);
+  });
 }

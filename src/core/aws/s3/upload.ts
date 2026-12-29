@@ -9,6 +9,7 @@ import {
 import { Upload } from '@aws-sdk/lib-storage';
 import {
   createProgressTracker,
+  createSeverityCompare,
   DEFAULT_CONTENT_TYPE,
   DEFAULT_MAX_CONCURRENCY,
   DEFAULT_MULTIPART_THRESHOLD,
@@ -22,6 +23,7 @@ import {
   ONLY_FOR_STAGE_KEY,
   type ParamMatcher,
   type Plugin,
+  runLimited,
   S3_CONTENT_MD5_METADATA_KEY,
   type S3Object,
   S3OperationError,
@@ -32,7 +34,6 @@ import {
 } from '@shared';
 import mime from 'mime';
 import { Minimatch } from 'minimatch';
-import pLimit from 'p-limit';
 import { deleteObjectsByKeys } from './delete';
 import { listAllObjects } from './list';
 
@@ -43,6 +44,10 @@ interface UploadDirectoryOptions extends UploadDirOptions {
   log?: ErrorLogger;
   localFiles?: string[];
   isExcluded?: ExcludeMatcher;
+  /** Tells whether a path belongs to another entry of the same bucket */
+  isForeign?: (relativePath: string) => boolean;
+  /** Tells whether a path must stay in the bucket for any other reason */
+  isKept?: (relativePath: string) => boolean;
 }
 
 interface FileProcessEntry {
@@ -178,6 +183,8 @@ export async function uploadDirectory(
     stage,
     log,
     isExcluded,
+    isForeign,
+    isKept,
   } = options;
 
   const localFiles =
@@ -220,15 +227,21 @@ export async function uploadDirectory(
   const keysToDelete: string[] = [];
   const excludedKeys: string[] = [];
   for (const remoteKey of remoteByKey.keys()) {
-    if (localKeys.has(remoteKey)) continue;
+    const relativePath = remoteKey.slice(prefix.length);
+    if (localKeys.has(remoteKey) || isForeign?.(relativePath)) continue;
 
-    if (isExcluded?.(remoteKey.slice(prefix.length))) {
+    if (isExcluded?.(relativePath)) {
       excludedKeys.push(remoteKey);
-    } else if (deleteRemoved) {
+    } else if (deleteRemoved && !isKept?.(relativePath)) {
       keysToDelete.push(remoteKey);
     }
   }
   if (excludedKeys.length > 0) {
+    // The message only shows the first files
+    const compare = createSeverityCompare();
+    excludedKeys.sort((first, second) =>
+      compare(first.slice(prefix.length), second.slice(prefix.length)),
+    );
     log?.warning(
       `Kept ${excludedKeys.length} remote files in ${bucket} that match exclude. Delete them yourself if they should not be there: ${summarize(excludedKeys)}`,
     );
@@ -245,101 +258,96 @@ export async function uploadDirectory(
   });
 
   // Upload files with multipart support via @aws-sdk/lib-storage
-  const limit = pLimit(maxConcurrency);
-  await Promise.all(
-    filesToProcess.map((entry) =>
-      limit(async () => {
-        // Open file descriptor once to avoid TOCTOU race conditions
-        // All operations (stat, MD5, upload body) use the same fd
-        const fh = await fs.promises.open(entry.localPath, 'r');
-        try {
-          const stat = await fh.stat();
+  await runLimited(filesToProcess, maxConcurrency, async (entry) => {
+    // Open file descriptor once to avoid TOCTOU race conditions
+    // All operations (stat, MD5, upload body) use the same fd
+    const fh = await fs.promises.open(entry.localPath, 'r');
+    try {
+      const stat = await fh.stat();
 
-          if (stat.size > MAX_OBJECT_SIZE) {
-            throw new S3OperationError(
-              `File ${entry.localPath} (${stat.size} bytes) exceeds the maximum S3 object size of ${MAX_OBJECT_SIZE} bytes (~48.8 TiB)`,
-              bucket,
-            );
-          }
+      if (stat.size > MAX_OBJECT_SIZE) {
+        throw new S3OperationError(
+          `File ${entry.localPath} (${stat.size} bytes) exceeds the maximum S3 object size of ${MAX_OBJECT_SIZE} bytes (~48.8 TiB)`,
+          bucket,
+        );
+      }
 
-          const requiredParts = Math.ceil(stat.size / partSize);
-          if (requiredParts > MAX_PARTS_PER_UPLOAD) {
-            throw new S3OperationError(
-              `File ${entry.localPath} (${stat.size} bytes) would require ${requiredParts} parts with partSize ${partSize}, exceeding the S3 limit of ${MAX_PARTS_PER_UPLOAD} parts. Increase partSize to at least ${Math.ceil(stat.size / MAX_PARTS_PER_UPLOAD)} bytes`,
-              bucket,
-            );
-          }
+      const requiredParts = Math.ceil(stat.size / partSize);
+      if (requiredParts > MAX_PARTS_PER_UPLOAD) {
+        throw new S3OperationError(
+          `File ${entry.localPath} (${stat.size} bytes) would require ${requiredParts} parts with partSize ${partSize}, exceeding the S3 limit of ${MAX_PARTS_PER_UPLOAD} parts. Increase partSize to at least ${Math.ceil(stat.size / MAX_PARTS_PER_UPLOAD)} bytes`,
+          bucket,
+        );
+      }
 
-          const isLargeFile = stat.size > multipartThreshold;
+      const isLargeFile = stat.size > multipartThreshold;
 
-          // MD5 is always needed: either for change detection (ETag comparison)
-          // or for the x-amz-meta-content-md5 metadata on upload
-          // Small files: read buffer once, compute MD5 from it, reuse buffer for upload
-          // Large files: stream MD5 computation, then stream upload body separately
-          let localMD5: string;
-          let body: Buffer | fs.ReadStream;
+      // MD5 is always needed: either for change detection (ETag comparison)
+      // or for the x-amz-meta-content-md5 metadata on upload
+      // Small files: read buffer once, compute MD5 from it, reuse buffer for upload
+      // Large files: stream MD5 computation, then stream upload body separately
+      let localMD5: string;
+      let body: Buffer | fs.ReadStream;
 
-          if (isLargeFile) {
-            localMD5 = await computeStreamMD5(fh);
-            // autoClose: false keeps the shared fd open — closed in the finally block
-            body = fh.createReadStream({ start: 0, autoClose: false });
-          } else {
-            const buffer = await fh.readFile();
-            localMD5 = computeBufferMD5(buffer);
-            body = buffer;
-          }
+      if (isLargeFile) {
+        localMD5 = await computeStreamMD5(fh);
+        // autoClose: false keeps the shared fd open — closed in the finally block
+        body = fh.createReadStream({ start: 0, autoClose: false });
+      } else {
+        const buffer = await fh.readFile();
+        localMD5 = computeBufferMD5(buffer);
+        body = buffer;
+      }
 
-          // Check if file has changed (supports both single-part and multipart ETags)
-          const remote = remoteByKey.get(entry.s3Key);
-          const unchanged = await isFileUnchanged({
-            s3Client,
-            bucket,
-            s3Key: entry.s3Key,
-            localMD5,
-            remote,
-          });
-          if (unchanged) {
-            completedOperations++;
-            tracker.update(completedOperations, totalOperations);
-            return;
-          }
+      // Check if file has changed (supports both single-part and multipart ETags)
+      const remote = remoteByKey.get(entry.s3Key);
+      const unchanged = await isFileUnchanged({
+        s3Client,
+        bucket,
+        s3Key: entry.s3Key,
+        localMD5,
+        remote,
+      });
+      if (unchanged) {
+        completedOperations++;
+        tracker.update(completedOperations, totalOperations);
+        return;
+      }
 
-          const contentType =
-            mime.getType(entry.localPath) ??
-            defaultContentType ??
-            DEFAULT_CONTENT_TYPE;
+      const contentType =
+        mime.getType(entry.localPath) ??
+        defaultContentType ??
+        DEFAULT_CONTENT_TYPE;
 
-          const putParams: PutObjectCommandInput = {
-            ...entry.s3Params,
-            Bucket: bucket,
-            Key: entry.s3Key,
-            Body: body,
-            ACL: acl,
-            ContentType: contentType,
-            Metadata: {
-              [S3_CONTENT_MD5_METADATA_KEY]: localMD5,
-            },
-            ...(isLargeFile && { ContentLength: stat.size }),
-          };
+      const putParams: PutObjectCommandInput = {
+        ...entry.s3Params,
+        Bucket: bucket,
+        Key: entry.s3Key,
+        Body: body,
+        ACL: acl,
+        ContentType: contentType,
+        Metadata: {
+          [S3_CONTENT_MD5_METADATA_KEY]: localMD5,
+        },
+        ...(isLargeFile && { ContentLength: stat.size }),
+      };
 
-          const upload = new Upload({
-            client: s3Client,
-            params: putParams,
-            queueSize,
-            partSize,
-            leavePartsOnError: false,
-          });
+      const upload = new Upload({
+        client: s3Client,
+        params: putParams,
+        queueSize,
+        partSize,
+        leavePartsOnError: false,
+      });
 
-          await upload.done();
+      await upload.done();
 
-          completedOperations++;
-          tracker.update(completedOperations, totalOperations);
-        } finally {
-          await fh.close();
-        }
-      }),
-    ),
-  );
+      completedOperations++;
+      tracker.update(completedOperations, totalOperations);
+    } finally {
+      await fh.close();
+    }
+  });
 
   // Delete removed files
   if (keysToDelete.length > 0) {

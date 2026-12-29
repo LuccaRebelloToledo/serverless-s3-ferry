@@ -103,6 +103,49 @@ describe('deleteDirectory', () => {
     expect(deleteCall1.args[0].input.Delete?.Objects).toHaveLength(500);
   });
 
+  it('deletes the other batches and then reports what S3 refused', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: Array.from({ length: 1500 }, (_, i) => ({ Key: `${i}.txt` })),
+    });
+    s3Mock
+      .on(DeleteObjectsCommand)
+      .resolvesOnce({ Errors: [{ Key: '7.txt', Code: 'AccessDenied' }] })
+      .resolvesOnce({ Errors: [{ Key: '1200.txt', Code: 'InternalError' }] });
+
+    await expect(
+      deleteDirectory({
+        s3Client: createTestS3Client(),
+        bucket: TEST_BUCKET,
+        prefix: '',
+        progress: mockProgress(),
+      }),
+    ).rejects.toThrow(
+      `S3 did not delete 2 files in ${TEST_BUCKET}: 7.txt (AccessDenied), 1200.txt (InternalError)`,
+    );
+
+    expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(2);
+  });
+
+  it('keeps the files that belong to someone else', async () => {
+    s3Mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: 'site/a.txt' }, { Key: 'site/docs/b.txt' }],
+    });
+    s3Mock.on(DeleteObjectsCommand).resolves({});
+
+    await deleteDirectory({
+      s3Client: createTestS3Client(),
+      bucket: TEST_BUCKET,
+      prefix: 'site/',
+      progress: mockProgress(),
+      isKept: (relativePath) => relativePath.startsWith('docs/'),
+    });
+
+    const [call] = s3Mock.commandCalls(DeleteObjectsCommand);
+    expect(call?.args[0].input.Delete?.Objects).toEqual([
+      { Key: 'site/a.txt' },
+    ]);
+  });
+
   it('does nothing when Contents is undefined', async () => {
     s3Mock.on(ListObjectsV2Command).resolves({
       IsTruncated: false,
