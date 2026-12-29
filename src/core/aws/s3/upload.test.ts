@@ -1040,7 +1040,7 @@ describe('uploadDirectory', () => {
       expect(copies()).toEqual([]);
       expect(puts()).toEqual([]);
       expect(log.warning).toHaveBeenCalledWith(
-        expect.stringMatching(/archived.*a\.html/),
+        expect.stringMatching(/ACL.*archived.*public.*a\.html/),
       );
     });
 

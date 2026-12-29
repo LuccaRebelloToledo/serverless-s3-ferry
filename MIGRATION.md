@@ -89,7 +89,7 @@ The default `private` is gone. S3 already makes files private, and refuses most 
 Files with `params` used to be copied on every deploy, and changes to `acl` did not reach files whose content was the same. Now each file is updated once, when its options change.
 
 - In the first deploy, files with `acl`, `params` or `defaultContentType` are updated once.
-- 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix them in one deploy.
+- 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix the ones that are in `localDir` in one deploy. Archived files (Glacier) keep their ACL until you restore them and sync again, so sync right after the restore.
 - `s3:GetObject` is now used for every unchanged file. Without it, files are uploaded again on every deploy, with a warning.
 - Files with spaces or accents in their names are now updated. Before, this step failed or created a second file with an encoded name.
 
