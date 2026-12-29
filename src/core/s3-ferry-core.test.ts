@@ -159,7 +159,7 @@ describe('S3FerryCore', () => {
         servicePath: tmpDir,
         log,
         progress,
-        stage,
+        cliOptions: { stage },
       }).sync();
       return s3Mock
         .commandCalls(PutObjectCommand)
@@ -383,6 +383,31 @@ describe('S3FerryCore', () => {
         call?.args[0].input.LifecycleConfiguration?.Rules?.[0]
           ?.AbortIncompleteMultipartUpload?.DaysAfterInitiation,
       ).toBe(3);
+    });
+
+    // The local server uses a made-up account
+    it('does not check the owner offline', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      const entry = { bucketName: TEST_BUCKET, localDir: '.' };
+      const core = createCore(
+        local([
+          entry,
+          {
+            ...entry,
+            bucketName: 'second',
+            expectedBucketOwner: '111122223333',
+          },
+        ]),
+      );
+      core.setOffline();
+
+      await core.sync();
+
+      const clients = s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.thisValue);
+      expect(clients).toHaveLength(2);
+      expect(clients[0]).toBe(clients[1]);
     });
 
     it('uses one client per expectedBucketOwner', async () => {
@@ -919,7 +944,7 @@ describe('S3FerryCore', () => {
         servicePath: tmpDir,
         log: logging.log,
         progress: logging.progress,
-        bucket,
+        cliOptions: { bucket },
       });
       return { core, log: logging.log };
     }

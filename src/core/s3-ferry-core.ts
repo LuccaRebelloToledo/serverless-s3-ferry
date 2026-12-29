@@ -33,6 +33,7 @@ import {
   type RawBucketConfig,
   type RawS3FerryConfig,
   S3FerryError,
+  type S3FerryOptions,
   scanLocalFiles,
   summarize,
   type Tag,
@@ -53,8 +54,11 @@ export interface S3FerryCoreOptions {
   servicePath: string;
   log: Plugin.Logging['log'];
   progress: Plugin.Logging['progress'];
-  bucket?: string;
-  stage?: string;
+  /**
+   * Serverless changes this object after it creates the plugins: it turns `-b`
+   * into `bucket`. So it is only read when a command runs.
+   */
+  cliOptions?: Pick<S3FerryOptions, 'bucket' | 'stage'>;
   offline?: boolean;
 }
 
@@ -84,8 +88,7 @@ export class S3FerryCore {
   private readonly servicePath: string;
   private readonly log: Plugin.Logging['log'];
   private readonly progress: Plugin.Logging['progress'];
-  private readonly bucket?: string;
-  private readonly stage?: string;
+  private readonly cliOptions: Pick<S3FerryOptions, 'bucket' | 'stage'>;
   private offline: boolean;
   // By expectedBucketOwner
   private readonly s3Clients = new Map<string | undefined, S3Client>();
@@ -97,8 +100,7 @@ export class S3FerryCore {
     this.servicePath = options.servicePath;
     this.log = options.log;
     this.progress = options.progress;
-    this.bucket = options.bucket;
-    this.stage = options.stage;
+    this.cliOptions = options.cliOptions ?? {};
     this.offline = options.offline ?? false;
   }
 
@@ -132,9 +134,7 @@ export class S3FerryCore {
 
     return this.forEachBucket({
       prepare: (buckets) => this.prepareLocalFiles(buckets, localFilesCache),
-      taskMessage: this.bucket
-        ? `Syncing directory attached to S3 bucket ${this.bucket}`
-        : 'Syncing directories to S3 buckets',
+      taskMessage: 'Syncing directories to S3 buckets',
       run,
       invokedAsCommand,
       successMessage: 'Synced files to S3 buckets',
@@ -525,6 +525,7 @@ export class S3FerryCore {
       successMessage,
     } = options;
 
+    const bucket = this.getSelectedBucket();
     if (!run && this.skipsOffline()) return;
 
     const resolvedBuckets = run?.buckets ?? (await this.resolveBuckets());
@@ -533,13 +534,13 @@ export class S3FerryCore {
       return;
     }
 
-    const filteredBuckets = this.bucket
-      ? resolvedBuckets.filter((rb) => rb.bucketName === this.bucket)
+    const filteredBuckets = bucket
+      ? resolvedBuckets.filter((rb) => rb.bucketName === bucket)
       : resolvedBuckets;
-    if (this.bucket && filteredBuckets.length === 0) {
+    if (bucket && filteredBuckets.length === 0) {
       const names = new Set(resolvedBuckets.map((rb) => rb.bucketName));
       throw new ConfigValidationError(
-        `bucket '${this.bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
+        `bucket '${bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
       );
     }
 
@@ -573,13 +574,24 @@ export class S3FerryCore {
     }
   }
 
+  private getSelectedBucket(): string | undefined {
+    const { bucket } = this.cliOptions;
+    // Usually an unset variable. Without the filter, every bucket would change
+    if (bucket !== undefined && !bucket) {
+      throw new ConfigValidationError(
+        '--bucket is empty. Give it the name of a bucket, or omit it to use every bucket',
+      );
+    }
+    return bucket;
+  }
+
   private isOffline(): boolean {
-    return this.offline || !!env[IS_OFFLINE_ENV];
+    return this.offline || /^(true|1)$/i.test(env[IS_OFFLINE_ENV] ?? '');
   }
 
   // Also knows the stage of serverless.yml, and the default one
   private getStage(): string {
-    return this.stage ?? this.provider.getStage();
+    return this.cliOptions.stage ?? this.provider.getStage();
   }
 
   // Without a local server, the sync would change the real bucket
@@ -591,12 +603,16 @@ export class S3FerryCore {
     return true;
   }
 
-  private getS3Client({ expectedBucketOwner }: BucketSyncConfig): S3Client {
+  private getS3Client(config: BucketSyncConfig): S3Client {
+    const offline = this.isOffline();
+    // A local server uses a made-up account
+    const expectedBucketOwner = offline
+      ? undefined
+      : config.expectedBucketOwner;
     const existing = this.s3Clients.get(expectedBucketOwner);
     if (existing) return existing;
 
     const endpoint = getEndpoint(this.rawConfig);
-    const offline = this.isOffline();
     if (endpoint && !offline && !this.hasWarnedEndpoint) {
       this.hasWarnedEndpoint = true;
       this.log.warning(

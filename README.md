@@ -229,7 +229,9 @@ As per [serverless-s3-local's instructions](https://github.com/ar90n/serverless-
 
 Without `endpoint`, the plugin does nothing when offline and shows a warning, so it never changes the real bucket. Outside offline, `endpoint` is ignored, also with a warning.
 
-> `bucketNameKey` will not work in offline mode and can only be used in conjunction with valid AWS credentials. Use `bucketName` instead.
+`expectedBucketOwner` is not checked offline, because local servers use a made-up account.
+
+> Use `bucketName` offline. `bucketNameKey` reads the name from the real stack, which needs valid AWS credentials.
 
 Run `sls deploy` for normal deployment.
 

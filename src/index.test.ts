@@ -2,7 +2,6 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { env } from 'node:process';
 import {
   CloudFormationClient,
   DescribeStacksCommand,
@@ -803,6 +802,56 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
+  describe('--bucket', () => {
+    const config = [
+      { bucketName: TEST_BUCKET, localDir: '.' },
+      { bucketName: 'other', localDir: '.' },
+    ];
+    const HOOKS = ['s3ferry:sync', 's3ferry:sync:sync'];
+
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+    });
+
+    // Serverless creates the plugin before it turns `-b` into `bucket`
+    it.each(HOOKS)('%s changes only the bucket given with -b', async (hook) => {
+      const options: Record<string, unknown> = { b: TEST_BUCKET };
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(config, tmpDir),
+        options as unknown as S3FerryOptions,
+        mockLogging(),
+      );
+      options['bucket'] = options['b'];
+
+      await plugin.hooks[hook]();
+
+      expect(
+        s3Mock
+          .calls()
+          .map((call) => (call.args[0].input as { Bucket: string }).Bucket)
+          .filter((bucket) => bucket !== TEST_BUCKET),
+      ).toEqual([]);
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1);
+    });
+
+    it.each(HOOKS)('%s changes nothing when it is empty', async (hook) => {
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(config, tmpDir),
+        { bucket: '' } as S3FerryOptions,
+        mockLogging(),
+      );
+
+      await expect(plugin.hooks[hook]()).rejects.toThrow('--bucket is empty');
+
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
+  });
+
   describe('hook: s3ferry:sync', () => {
     it('syncs files and tags of the bucket in --bucket', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
@@ -1145,45 +1194,64 @@ describe('ServerlessS3Ferry', () => {
   });
 
   describe('offline', () => {
-    it('sync works when IS_OFFLINE env var is set', async () => {
-      const original = env['IS_OFFLINE'];
-      env['IS_OFFLINE'] = 'true';
+    const LOCAL = { bucketName: TEST_BUCKET, localDir: '.' };
 
-      try {
-        fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+      s3Mock.on(PutObjectCommand).resolves({});
+    });
 
-        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-        s3Mock.on(PutObjectCommand).resolves({});
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
 
+    it.each([
+      ['true', 0],
+      ['TRUE', 0],
+      ['1', 0],
+      ['false', 1],
+      ['0', 1],
+      ['', 1],
+    ])(
+      'IS_OFFLINE=%j without an endpoint uploads %i files',
+      async (value, uploads) => {
+        vi.stubEnv('IS_OFFLINE', value);
         const plugin = new ServerlessS3Ferry(
-          mockServerless(
-            {
-              endpoint: TEST_ENDPOINT,
-              buckets: [
-                {
-                  bucketName: TEST_BUCKET,
-                  localDir: '.',
-                  deleteRemoved: false,
-                },
-              ],
-            },
-            tmpDir,
-          ),
+          mockServerless([LOCAL], tmpDir),
           {} as S3FerryOptions,
           mockLogging(),
         );
 
-        await plugin.sync();
+        await plugin.hooks['after:deploy:deploy']();
 
-        const putCalls = s3Mock.commandCalls(PutObjectCommand);
-        expect(putCalls).toHaveLength(1);
-      } finally {
-        if (original === undefined) {
-          delete env['IS_OFFLINE'];
-        } else {
-          env['IS_OFFLINE'] = original;
-        }
-      }
+        expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(uploads);
+      },
+    );
+
+    // A custom hook replaces the one that turns the offline mode on
+    it.each([
+      'before:offline:start',
+      'before:offline:start:init',
+      'initialize',
+    ])('the custom hook %s does not reach the real bucket', async (hook) => {
+      const serverless = mockServerless(
+        { buckets: [LOCAL], hooks: [hook] },
+        tmpDir,
+      );
+      const plugin = new ServerlessS3Ferry(
+        serverless,
+        {} as S3FerryOptions,
+        mockLogging(),
+      );
+      Object.assign(serverless, {
+        processedInput: { commands: ['offline', 'start'], options: {} },
+      });
+
+      await plugin.hooks[hook]();
+      await plugin.hooks['after:offline:start:init']();
+
+      expect(s3Mock.calls()).toHaveLength(0);
     });
   });
 });

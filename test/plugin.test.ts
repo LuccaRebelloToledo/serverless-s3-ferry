@@ -74,7 +74,11 @@ describe('compiled plugin against a local S3 server', () => {
   }
 
   // Same shape as the AWS provider of Serverless Framework v4
-  function runHook(name: string, s3Ferry: unknown): Promise<void> {
+  function runHook(
+    name: string,
+    s3Ferry: unknown,
+    options: Record<string, unknown> = {},
+  ): Promise<void> {
     const provider = {
       cachedCredentials: null,
       naming: { getStackName: () => STACK },
@@ -103,7 +107,11 @@ describe('compiled plugin against a local S3 server', () => {
       },
       progress: { create: () => ({ update: vi.fn(), remove: vi.fn() }) },
     };
-    const hook = new Plugin(serverless, {}, logging).hooks[name];
+    // Serverless expands the shortcuts after it creates the plugins
+    const { bucket, ...rest } = options;
+    const cliOptions = bucket === undefined ? rest : { ...rest, b: bucket };
+    const hook = new Plugin(serverless, cliOptions, logging).hooks[name];
+    Object.assign(cliOptions, options);
     if (!hook) throw new Error(`Hook ${name} is not registered`);
     return hook();
   }
@@ -422,6 +430,27 @@ describe('compiled plugin against a local S3 server', () => {
     expect(first.ContentLength).toBe(12 * 1024 * 1024);
     const { LastModified } = await head('video.bin');
     expect(LastModified).toEqual(first.LastModified);
+  });
+
+  it('changes only the bucket given with -b', async () => {
+    write('dist/index.html');
+    await s3.send(new CreateBucketCommand({ Bucket: 'second' }));
+    await putRemote('keep.txt');
+
+    await runHook(
+      's3ferry:sync',
+      [
+        { bucketName: BUCKET, localDir: 'dist' },
+        { bucketName: 'second', localDir: 'dist' },
+      ],
+      { bucket: 'second' },
+    );
+
+    expect(await remoteKeys()).toEqual(['keep.txt']);
+    const { KeyCount } = await s3.send(
+      new ListObjectsV2Command({ Bucket: 'second' }),
+    );
+    expect(KeyCount).toBe(1);
   });
 
   it('checks the owner of the bucket in every request', async () => {

@@ -13,6 +13,11 @@ import {
   TRUE_STRING,
 } from '@shared';
 
+// Not typed in @types/serverless. Set after the plugins are created
+type WithProcessedInput = Serverless & {
+  processedInput?: { commands: string[] };
+};
+
 class ServerlessS3Ferry implements Plugin {
   private readonly core: S3FerryCore;
 
@@ -37,8 +42,7 @@ class ServerlessS3Ferry implements Plugin {
       servicePath,
       log: logging.log,
       progress: logging.progress,
-      bucket: options.bucket,
-      stage: options.stage,
+      cliOptions: options,
       offline,
     });
 
@@ -118,6 +122,11 @@ class ServerlessS3Ferry implements Plugin {
     // Not disabled by noSync, which is used to replace the default hooks
     const runCustomHook = async () => {
       if (options.nos3ferry) return;
+      // This hook can replace, or run before, the one that calls setOffline
+      const { processedInput } = serverless as WithProcessedInput;
+      if (processedInput?.commands[0] === 'offline') {
+        this.core.setOffline();
+      }
       await this.core.performFullSync();
     };
     const customHookEntries = Object.fromEntries(
