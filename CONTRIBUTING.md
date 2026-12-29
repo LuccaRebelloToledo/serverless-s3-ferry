@@ -76,6 +76,26 @@ npm run test:integration
 4. Ensure the linter is clean (`npm run lint`)
 5. Open a pull request against `main`
 
+## Releasing
+
+For maintainers. A published version can't be replaced.
+
+1. Bump the version in a release pull request and merge it.
+2. Push the tag by its name, as in `git push origin v3.0.0`. It must match the version in `package.json`. Don't use `git push --tags`, because it can release old tags.
+3. The Release workflow builds and tests the package. Then the `publish` job waits for an approval in the `npm` environment: open the run on GitHub and select **Review deployments**.
+4. Before you approve, compare the SHA-256 in the summary of the run with a build of your own:
+   ```sh
+   git clone --branch v3.0.0 --depth 1 https://github.com/LuccaRebelloToledo/serverless-s3-ferry.git release-check
+   cd release-check
+   npm ci --ignore-scripts && npm run build && npm pack --ignore-scripts
+   shasum -a 256 serverless-s3-ferry-*.tgz
+   ```
+   Use the Node.js version in `.nvmrc`. A different result means that something changed the package during the build.
+
+npm accepts the package only from this workflow, as a [trusted publisher](https://docs.npmjs.com/trusted-publishers) with these values: repository `LuccaRebelloToledo/serverless-s3-ferry`, workflow `release.yml`, environment `npm`, and `npm publish` as an allowed action.
+
+A fix for 2.x is released from a branch of the last 2.x tag. Copy this workflow to it, remove the `test:dist` and integration test steps, which 2.x does not have, and add `--tag release-2.x` to `npm publish`, so that `latest` stays on 3.x.
+
 ## Reporting Issues
 
 Use the [GitHub issue tracker](https://github.com/LuccaRebelloToledo/serverless-s3-ferry/issues) to report bugs or request features.
