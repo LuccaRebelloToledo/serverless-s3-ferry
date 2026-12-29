@@ -96,7 +96,9 @@ jobs:
           npm run test:integration
 
       - name: Pack
-        run: npm pack --ignore-scripts
+        run: |
+          npm pack --ignore-scripts
+          echo "SHA-256 of the package: \`$(sha256sum serverless-s3-ferry-*.tgz)\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -104,7 +106,8 @@ jobs:
           name: package
           path: serverless-s3-ferry-*.tgz
           if-no-files-found: error
-          retention-days: 7
+          # As long as an approval can wait
+          retention-days: 30
 
   # Can publish, so it runs no code of the repository or of the dependencies
   publish:
@@ -124,6 +127,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package
+          # Not where npm runs, because it would read an .npmrc from there
+          path: package
 
       - name: Setup Node.js runtime
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -133,4 +138,4 @@ jobs:
           package-manager-cache: false
 
       - name: Publish package to npm registry
-        run: npm publish ./serverless-s3-ferry-*.tgz --provenance --ignore-scripts
+        run: npm publish ./package/serverless-s3-ferry-*.tgz --provenance --ignore-scripts
