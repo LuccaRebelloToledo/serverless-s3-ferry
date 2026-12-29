@@ -1,6 +1,24 @@
 # Migrating from 2.x to 3.0
 
-3.0 is not released yet. This guide grows with each breaking change.
+3.0 changes what is deleted, what is uploaded and who can read it. Most projects only need the checklist below. The sections after it explain each change.
+
+## Checklist
+
+Before you update:
+
+1. Use Node.js 24 or later, also in CI.
+2. If a `bucketPrefix` has no `/` at the end, read [its section](#bucketprefix-is-always-a-folder). The files move to a folder.
+3. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public.
+4. Look for `ACL` in `params`. It was ignored, and now it is applied.
+5. If your build creates links to other folders, add those folders to `allowedLinkTargets`.
+6. If a `params` pattern has no slash, check that it can match in every folder.
+7. If you use `sls offline start`, set `endpoint`.
+8. If your deploy role has restricted permissions, compare it with the [list in the README](README.md#iam-permissions). `s3:GetObject` is now used in every deploy.
+
+In the first deploy with 3.0:
+
+- Try it in a test stage first, and read the warnings. They list published secrets, patterns that match nothing and files that were left out.
+- It takes longer once, because the files with `acl`, `params` or `defaultContentType` are updated.
 
 ## Requirements
 
@@ -48,7 +66,7 @@ With `deleteRemoved: false`, unreadable files are logged and the others are uplo
 
 `.env`, `.env.*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` and `.DS_Store` are left out. To publish one of them, allow it with `exclude: ['!.env.example']`.
 
-Copies that are already in the bucket stay there, and the plugin warns about them. **Check that warning:** if a secret was published, delete the object and replace the secret.
+Copies that are already in the bucket stay there, and the plugin warns about them. **Check that warning:** if a secret was published, delete the object and replace the secret. Setting `acl: private` does not change these copies, so a public one stays public until you delete it.
 
 ## Symbolic links are followed
 
@@ -104,7 +122,7 @@ Without `--stage`, it now uses `provider.stage` or the default, `dev`. Before, t
 | `sls s3ferry bucket -b <name>` | `sls s3ferry -b <name>` |
 | `s3ferry:sync`, `s3ferry:metadata`, `s3ferry:tags` | `sls s3ferry sync`, `sls s3ferry metadata`, `sls s3ferry tags` |
 
-`-b` was ignored in 2.x, and the command synced every bucket. Now it works, and an empty `--bucket` is an error.
+`-b` was ignored before 2.0.4, and the command synced every bucket. An empty `--bucket` is an error. `--bucket` now also runs the `preCommand` of the other entries, because one build can fill several directories.
 
 If another plugin uses the events of `sls s3ferry`, note that this command now only has the `s3ferry:sync` event, which also updates the metadata and the tags.
 

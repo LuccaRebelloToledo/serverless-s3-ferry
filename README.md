@@ -8,7 +8,7 @@
 
 A Serverless Framework plugin that syncs local directories to Amazon S3 buckets using AWS SDK v3. ⚡
 
-Built on AWS SDK v3 and actively maintained, it is a drop-in replacement for the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync) plugin.
+Built on AWS SDK v3 and actively maintained, it replaces the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync) plugin.
 
 ## Background
 
@@ -24,7 +24,8 @@ This implementation does not reuse any code from the original project.
 - Sync local directories to S3 buckets on deploy and remove
 - **High Performance**: Concurrent uploads and multipart support for large files (> 5GB)
 - **Resilient**: Built-in adaptive retry strategy for handling throttling and network issues
-- Per-file cache control and content type configuration via glob patterns
+- **Careful with your files**: Stops before deleting when the local build is empty or incomplete, and leaves out files that often hold secrets
+- Per-file cache control, content type, metadata and ACL via glob patterns
 - Bucket tagging support (appends to existing tags)
 - Resolve bucket names from CloudFormation stack outputs
 - Conditional sync rules with the `enabled` flag
@@ -64,6 +65,8 @@ plugins:
 | ------------------- | -------------------- | ---------- |
 | >= v3.0.0           | v4.x                 | >= 24.0.0  |
 | v2.x                | v4.x                 | >= 22.12.0 |
+
+Coming from 2.x? Read the [migration guide](MIGRATION.md) before you update. 2.x receives critical fixes until 2027-04-30.
 
 ## Configuration
 
