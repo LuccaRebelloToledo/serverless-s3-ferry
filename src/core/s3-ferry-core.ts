@@ -539,7 +539,7 @@ export class S3FerryCore {
       successMessage,
     } = options;
 
-    const bucket = this.getSelectedBucket();
+    const bucket = this.getSelectedBucket(invokedAsCommand);
     if (!run && this.skipsOffline()) return;
 
     const resolvedBuckets = run?.buckets ?? (await this.resolveBuckets());
@@ -588,10 +588,11 @@ export class S3FerryCore {
     }
   }
 
-  private getSelectedBucket(): string | undefined {
+  private getSelectedBucket(invokedAsCommand?: boolean): string | undefined {
     const { bucket } = this.cliOptions;
-    // Usually an unset variable. Without the filter, every bucket would change
-    if (bucket !== undefined && !bucket) {
+    // Usually an unset variable. Without the filter, every bucket would change.
+    // Not checked in deploy and remove, which have a --bucket of Serverless
+    if (invokedAsCommand && bucket !== undefined && !bucket) {
       throw new ConfigValidationError(
         '--bucket is empty. Give it the name of a bucket, or omit it to use every bucket',
       );

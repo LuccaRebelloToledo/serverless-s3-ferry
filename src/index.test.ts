@@ -1095,30 +1095,36 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
-  // Serverless v4 has its own --bucket for deploy and remove
-  describe('--bucket of other commands', () => {
-    it.each(['', 'artifacts'])(
-      'is ignored in sls deploy: %j',
-      async (bucket) => {
-        fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-        s3Mock.on(PutObjectCommand).resolves({});
-        const serverless = mockServerless(
-          [{ bucketName: TEST_BUCKET, localDir: '.' }],
+  // Serverless v4 has its own --bucket for these commands
+  describe('--bucket outside the s3ferry commands', () => {
+    it.each([
+      ['after:deploy:deploy', '', 2],
+      ['before:remove:remove', '', 2],
+      ['after:deploy:deploy', TEST_BUCKET, 1],
+      ['before:remove:remove', TEST_BUCKET, 1],
+    ])('%s with %j changes %i buckets', async (hook, bucket, count) => {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(
+          [
+            { bucketName: TEST_BUCKET, localDir: '.' },
+            { bucketName: 'other', localDir: '.' },
+          ],
           tmpDir,
-        );
-        const plugin = new ServerlessS3Ferry(
-          serverless,
-          { bucket } as S3FerryOptions,
-          mockLogging(),
-        );
-        Object.assign(serverless, { processedInput: { commands: ['deploy'] } });
+        ),
+        { bucket } as S3FerryOptions,
+        mockLogging(),
+      );
 
-        await plugin.hooks['after:deploy:deploy']();
+      await plugin.hooks[hook]();
 
-        expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(1);
-      },
-    );
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(count);
+    });
   });
 
   describe('custom hook callback', () => {
