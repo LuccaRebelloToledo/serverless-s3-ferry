@@ -202,21 +202,22 @@ export async function uploadDirectory(
         head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5;
       return hasSameETag || hasSameHash ? head : undefined;
     } catch (err: unknown) {
-      const { name, $metadata } = err as S3ServiceException;
-      const status = $metadata?.httpStatusCode ?? 500;
+      const { message, $metadata } = err as S3ServiceException;
+      const status = $metadata?.httpStatusCode;
       // Deleted after the bucket was listed
       if (status === 404) return undefined;
       // Only a refused request is worked around, not a temporary problem
-      if (status >= 500) {
+      if (!status || status >= 500) {
         throw new S3OperationError(
-          `Cannot read the metadata of ${bucket}/${key}: ${name}`,
+          `Cannot read the metadata of ${bucket}/${key}: ${status ? `S3 answered with status ${status}. Try again` : message}`,
           bucket,
         );
       }
 
       // A new upload applies the options, but deletes the tags of the object
-      if (hasSameETag && (!objectOptions.configHash || isArchived(remote))) {
-        uncheckedKeys.push(key);
+      const isUnchecked = !objectOptions.configHash;
+      if (hasSameETag && (isUnchecked || isArchived(remote))) {
+        (isUnchecked ? uncheckedKeys : archivedKeys).push(key);
         return 'unchecked';
       }
       reuploadedKeys.push(key);

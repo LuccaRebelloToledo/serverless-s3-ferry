@@ -46,7 +46,7 @@ export function warnArchived(
 ): void {
   if (keys.length === 0) return;
   log?.warning(
-    `Kept the old options, including the ACL, of ${keys.length} archived files in ${bucket}. To update them, restore them and sync again. If their ACL is public, anyone can download them after the restore, until that sync: ${summarize(keys)}`,
+    `Kept the old options, including the ACL, of ${keys.length} archived files in ${bucket}. To update them, restore them and sync again, with the s3:GetObject permission. If their ACL is public, anyone can download them after the restore, until that sync: ${summarize(keys)}`,
   );
 }
 

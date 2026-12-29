@@ -1069,19 +1069,22 @@ describe('uploadDirectory', () => {
 
       expect(puts()).toEqual([]);
       expect(log.warning).toHaveBeenCalledWith(
-        expect.stringMatching(/Could not check.*a\.html/),
+        expect.stringMatching(/ACL.*archived.*s3:GetObject.*a\.html/),
       );
     });
 
     // A new upload would delete the tags of files that did not change
-    it.each([503, undefined])(
+    it.each([
+      [503, 'S3 answered with status 503'],
+      [undefined, 'UnknownError'],
+    ])(
       'fails without changes when S3 answers with status %s',
-      async (status) => {
+      async (status, reason) => {
         setRemote();
         s3Mock.on(HeadObjectCommand).rejects(httpError(status));
 
         await expect(sync({ acl: 'private' })).rejects.toThrow(
-          /Cannot read the metadata of my-bucket\/a\.html/,
+          `Cannot read the metadata of my-bucket/a.html: ${reason}`,
         );
 
         expect(puts()).toEqual([]);
