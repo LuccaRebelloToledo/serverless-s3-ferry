@@ -37,7 +37,11 @@ export interface S3FerryCoreOptions {
   servicePath: string;
   log: Plugin.Logging['log'];
   progress: Plugin.Logging['progress'];
-  bucket?: string;
+  /**
+   * Read when a command runs, because Serverless turns `-b` into `bucket` after
+   * it creates the plugin.
+   */
+  getBucket?: () => string | undefined;
   stage?: string;
   offline?: boolean;
 }
@@ -53,7 +57,7 @@ export class S3FerryCore {
   private readonly servicePath: string;
   private readonly log: Plugin.Logging['log'];
   private readonly progress: Plugin.Logging['progress'];
-  private readonly bucket?: string;
+  private readonly getBucket: () => string | undefined;
   private readonly stage?: string;
   private offline: boolean;
   private _s3Client: S3Client | null = null;
@@ -64,7 +68,7 @@ export class S3FerryCore {
     this.servicePath = options.servicePath;
     this.log = options.log;
     this.progress = options.progress;
-    this.bucket = options.bucket;
+    this.getBucket = options.getBucket ?? (() => undefined);
     this.stage = options.stage;
     this.offline = options.offline ?? false;
   }
@@ -102,9 +106,7 @@ export class S3FerryCore {
         keepRemoteDirs = this.findAmbiguousDirs(buckets);
         this.prepareLocalFiles(buckets, localFilesCache, keepRemoteDirs);
       },
-      taskMessage: this.bucket
-        ? `Syncing directory attached to S3 bucket ${this.bucket}`
-        : 'Syncing directories to S3 buckets',
+      taskMessage: 'Syncing directories to S3 buckets',
       preResolved,
       invokedAsCommand,
       successMessage: 'Synced files to S3 buckets',
@@ -367,15 +369,30 @@ export class S3FerryCore {
       successMessage,
     } = options;
 
+    const bucket = this.getBucket();
+    // Usually an unset variable. Without the filter, every bucket would change.
+    // Not checked in deploy and remove, which have a --bucket of Serverless
+    if (invokedAsCommand && bucket !== undefined && !bucket) {
+      throw new ConfigValidationError(
+        '--bucket is empty. Give it the name of a bucket',
+      );
+    }
+
     const resolvedBuckets = preResolved ?? (await this.resolveBuckets());
     if (!resolvedBuckets) {
       nullLog(nullMessage);
       return;
     }
 
-    const filteredBuckets = this.bucket
-      ? resolvedBuckets.filter((rb) => rb.bucketName === this.bucket)
+    const filteredBuckets = bucket
+      ? resolvedBuckets.filter((rb) => rb.bucketName === bucket)
       : resolvedBuckets;
+    if (invokedAsCommand && bucket && filteredBuckets.length === 0) {
+      const names = new Set(resolvedBuckets.map((rb) => rb.bucketName));
+      throw new ConfigValidationError(
+        `bucket '${bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
+      );
+    }
 
     const taskProgress = this.progress.create({ message: taskMessage });
 

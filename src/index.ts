@@ -36,7 +36,7 @@ class ServerlessS3Ferry implements Plugin {
       servicePath,
       log: logging.log,
       progress: logging.progress,
-      bucket: options.bucket,
+      getBucket: () => options.bucket,
       stage: options.stage,
       offline,
     });

@@ -948,6 +948,80 @@ describe('ServerlessS3Ferry', () => {
   });
 
   describe('hooks: s3ferry:bucket:*', () => {
+    const config = [
+      { bucketName: TEST_BUCKET, localDir: '.', bucketTags: { env: 'dev' } },
+      {
+        bucketName: 'other',
+        localDir: '.',
+        bucketTags: { env: 'dev' },
+        preCommand: 'exit 1',
+      },
+    ];
+    const HOOKS = ['sync', 'metadata', 'tags'].map(
+      (step) => `s3ferry:bucket:${step}`,
+    );
+
+    // Serverless creates the plugin before it turns `-b` into `bucket`
+    it('changes only the bucket given with -b', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      s3Mock.on(GetBucketTaggingCommand).resolves({ TagSet: [] });
+      s3Mock.on(PutBucketTaggingCommand).resolves({});
+      const options: Record<string, unknown> = { b: TEST_BUCKET };
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(config, tmpDir),
+        options as unknown as S3FerryOptions,
+        mockLogging(),
+      );
+      options['bucket'] = options['b'];
+
+      for (const hook of HOOKS) await plugin.hooks[hook]();
+
+      const buckets = s3Mock
+        .calls()
+        .map((call) => (call.args[0].input as { Bucket: string }).Bucket);
+      expect(new Set(buckets)).toEqual(new Set([TEST_BUCKET]));
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1);
+      expect(s3Mock.commandCalls(PutBucketTaggingCommand)).toHaveLength(1);
+    });
+
+    it.each(HOOKS)(
+      '%s rejects a bucket that is not configured',
+      async (hook) => {
+        const plugin = new ServerlessS3Ferry(
+          mockServerless(config, tmpDir),
+          { bucket: 'typo' } as S3FerryOptions,
+          mockLogging(),
+        );
+
+        await expect(plugin.hooks[hook]()).rejects.toThrow(
+          `bucket 'typo' is not in custom.s3Ferry. Use one of: ${TEST_BUCKET}, other`,
+        );
+
+        expect(s3Mock.calls()).toHaveLength(0);
+      },
+    );
+
+    // Usually an unset variable in CI
+    it.each(HOOKS)(
+      '%s changes nothing when --bucket is empty',
+      async (hook) => {
+        const plugin = new ServerlessS3Ferry(
+          mockServerless(config, tmpDir),
+          { bucket: '' } as S3FerryOptions,
+          mockLogging(),
+        );
+
+        await expect(plugin.hooks[hook]()).rejects.toThrow('--bucket is empty');
+
+        expect(s3Mock.calls()).toHaveLength(0);
+      },
+    );
+
     it('s3ferry:bucket:sync runs sync', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
       s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
@@ -1034,6 +1108,40 @@ describe('ServerlessS3Ferry', () => {
       expect(log['success']).toHaveBeenCalledWith(
         expect.stringContaining('Updated bucket tags'),
       );
+    });
+  });
+
+  // Serverless v4 has its own --bucket for these commands
+  describe('--bucket outside the s3ferry commands', () => {
+    it.each([
+      ['after:deploy:deploy', '', 2],
+      ['before:remove:remove', '', 2],
+      ['after:deploy:deploy', TEST_BUCKET, 1],
+      ['before:remove:remove', TEST_BUCKET, 1],
+      ['after:deploy:deploy', 'artifacts', 0],
+      ['before:remove:remove', 'artifacts', 0],
+    ])('%s with %j changes %i buckets', async (hook, bucket, count) => {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(
+          [
+            { bucketName: TEST_BUCKET, localDir: '.' },
+            { bucketName: 'other', localDir: '.' },
+          ],
+          tmpDir,
+        ),
+        { bucket } as S3FerryOptions,
+        mockLogging(),
+      );
+
+      await plugin.hooks[hook]();
+
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(count);
     });
   });
 
