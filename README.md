@@ -175,6 +175,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 - `s3:PutObjectAcl` (if `acl` or `ACL` is used)
 - `s3:GetObjectTagging` and `s3:PutObjectTagging` (if the files have tags)
 - `s3:ListBucket`
+- `kms:GenerateDataKey` and `kms:Decrypt` on the key (if the bucket uses KMS encryption)
 - `s3:DeleteObject` (if `deleteRemoved` is true)
 - `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
 - `s3:AbortMultipartUpload` (for cleanup of failed multipart uploads)
@@ -280,7 +281,7 @@ Files larger than `partSize` (default 16 MB) are uploaded in parts by `@aws-sdk/
 - Concurrent part uploads for improved throughput
 - Automatic cleanup of incomplete uploads on failure (`leavePartsOnError: false`)
 
-If the process is killed during an upload, its parts stay in the bucket, and S3 charges for them. Set `abortIncompleteMultipartUploadDays` to delete them with a lifecycle rule. If your bucket belongs to a stack, prefer to declare the rule in its `LifecycleConfiguration`, because CloudFormation can remove rules that are not in the template.
+If the process is killed during an upload, its parts stay in the bucket, and S3 charges for them. Set `abortIncompleteMultipartUploadDays` to delete them with a lifecycle rule. If your bucket belongs to a stack, prefer to declare the rule in its `LifecycleConfiguration`, because CloudFormation can remove rules that are not in the template. The plugin never deletes a rule: if you change `bucketPrefix`, delete the rule of the old prefix yourself.
 
 ```yaml
 custom:

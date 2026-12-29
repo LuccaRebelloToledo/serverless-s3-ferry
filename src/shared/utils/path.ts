@@ -6,6 +6,14 @@ export function toS3Path(osPath: string): string {
   return osPath.replace(PATH_SEP_RE, '/');
 }
 
+/**
+ * Removes `./` and repeated slashes from a pattern. They usually come from an
+ * empty variable, and the pattern would match nothing. `./a` becomes `/a`.
+ */
+export function normalizePattern(pattern: string): string {
+  return pattern.replace(/(^|\/)(\.?\/)+/g, '/');
+}
+
 export function isSameOrNested(first: string, second: string): boolean {
   return isInside(first, second) || isInside(second, first);
 }

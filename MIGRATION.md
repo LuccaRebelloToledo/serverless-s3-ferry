@@ -111,8 +111,8 @@ Files with `params` used to be copied on every deploy, and changes to `acl` did 
 
 - In the first deploy, files with options from `acl` or `params` are updated once. With `defaultContentType`, so are the files with an unknown extension.
 - 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix the ones that are in `localDir` in one deploy. Archived files (Glacier) keep their ACL until you restore them and sync again, so sync right after the restore.
-- `s3:GetObject` is now used for every file that is already in the bucket. Without it, the options of unchanged files are not updated, and large files are uploaded on every deploy. A warning tells you when this happens.
-- In buckets with KMS encryption, unchanged files are no longer uploaded on every deploy. Files that 2.x uploaded are recognized too.
+- `s3:GetObject` is now used for every file that is already in the bucket. Without it, files that have options or were uploaded in parts are uploaded again on every deploy, which removes tags that are not in `Tagging`. A warning tells you when this happens.
+- In buckets with KMS encryption, unchanged files are no longer uploaded on every deploy. Files that 2.x uploaded are recognized too. Changing their options needs `kms:Decrypt` on the key.
 - Files with spaces or accents in their names are now updated. Before, this step failed or created a second file with an encoded name.
 
 ## `OnlyForStage` uses the stage of the service

@@ -1007,7 +1007,7 @@ describe('uploadDirectory', () => {
       s3Mock.on(HeadObjectCommand).rejects(new Error('Forbidden'));
       const log = { error: vi.fn(), warning: vi.fn() };
 
-      await sync({ log, params: NO_CACHE });
+      await sync({ log });
 
       expect(puts()).toEqual([]);
       expect(copies()).toEqual([]);
@@ -1015,6 +1015,35 @@ describe('uploadDirectory', () => {
       expect(log.warning).toHaveBeenCalledWith(
         expect.stringMatching(/options of 2 files.*s3:GetObject.*a\.html/),
       );
+    });
+
+    // Otherwise the deploy would succeed and leave the file public
+    it('uploads again when options are configured and the metadata cannot be read', async () => {
+      setRemote();
+      s3Mock.on(HeadObjectCommand).rejects(new Error('Forbidden'));
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({ log, acl: 'private' });
+
+      expect(puts()[0]?.ACL).toBe('private');
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/Uploaded 1 files.*s3:GetObject/),
+      );
+    });
+
+    it('uploads a file that was deleted during the sync', async () => {
+      setRemote();
+      s3Mock
+        .on(HeadObjectCommand)
+        .rejects(
+          Object.assign(new Error('UnknownError'), { name: 'NotFound' }),
+        );
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({ log });
+
+      expect(puts()).toHaveLength(1);
+      expect(log.warning).not.toHaveBeenCalled();
     });
 
     it('uploads again, with a warning, when the content cannot be compared', async () => {

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { ObjectCannedACL } from '@aws-sdk/client-s3';
 import {
   DEFAULT_CONTENT_TYPE,
+  normalizePattern,
   type ObjectParams,
   ONLY_FOR_STAGE_KEY,
   type ParamMatcher,
@@ -31,10 +32,10 @@ interface ResolverSettings {
 // Without a slash it matches in any folder, and with one at the end it matches
 // everything in the folder
 function createMatcher(glob: string): Minimatch {
-  const pattern = glob.normalize('NFC');
+  const pattern = normalizePattern(glob.normalize('NFC'));
   const isAnchored = pattern.replace(/\/$/, '').includes('/');
   return new Minimatch(
-    (isAnchored ? pattern.replace(/^\.?\//, '') : `**/${pattern}`).replace(
+    (isAnchored ? pattern.replace(/^\//, '') : `**/${pattern}`).replace(
       /\/$/,
       '/**',
     ),

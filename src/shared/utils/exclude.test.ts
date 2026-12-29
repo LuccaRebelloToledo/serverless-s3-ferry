@@ -40,6 +40,13 @@ describe('createExcludeMatcher', () => {
     ['./drafts/', 'drafts/post.html', true],
     ['./drafts/', 'blog/drafts/post.html', false],
     ['./*.md', 'post.md', true],
+    // Usually an empty variable
+    ['.//drafts/', 'drafts/post.html', true],
+    ['//drafts/', 'drafts/post.html', true],
+    ['././drafts', 'drafts/post.html', true],
+    ['blog//drafts/', 'blog/drafts/post.html', true],
+    ['blog/./drafts/', 'blog/drafts/post.html', true],
+    ['../drafts', 'drafts/post.html', false],
     ['blog/*.md', 'blog/post.md', true],
     ['blog/*.md', 'old/blog/post.md', false],
     ['blog/**', 'blog/a/b.html', true],

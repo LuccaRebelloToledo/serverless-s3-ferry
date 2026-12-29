@@ -4,6 +4,7 @@ import { env } from 'node:process';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { resolveStackOutput } from '@core/aws/cloudformation';
 import {
+  createObjectOptionsResolver,
   createS3Client,
   deleteDirectory,
   ensureAbortIncompleteMultipartUploadRule,
@@ -496,13 +497,19 @@ export class S3FerryCore {
       bucket: bucketName,
       prefix: config.bucketPrefix,
     });
+    const resolver = createObjectOptionsResolver({
+      params: config.params,
+      stage: this.getStage(),
+    });
     const hasFilesToLose = remoteObjects.some(({ Key }) => {
       const relativePath = Key.slice(config.bucketPrefix.length);
       // The S3 console creates an object for the folder itself
       return (
         relativePath !== '' &&
         !prepared.isExcluded(relativePath) &&
-        !isKeptForOthers(resolved, relativePath)
+        !isKeptForOthers(resolved, relativePath) &&
+        // Null when the file belongs to another stage
+        resolver.resolve(relativePath) !== null
       );
     });
     if (!hasFilesToLose) return;

@@ -181,7 +181,7 @@ export async function uploadDirectory(
   // Returns the metadata of an object with the same content, 'unchecked' when
   // only the metadata can't be read, or undefined to upload the file
   async function findSameObject(
-    key: string,
+    { s3Key: key, objectOptions }: FileProcessEntry,
     localMD5: string,
   ): Promise<HeadObjectCommandOutput | 'unchecked' | undefined> {
     const remote = remoteByKey.get(key);
@@ -200,9 +200,12 @@ export async function uploadDirectory(
         usesOtherETag &&
         head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5;
       return hasSameETag || hasSameHash ? head : undefined;
-    } catch {
-      // A new upload would delete the tags of the object
-      if (hasSameETag) {
+    } catch (err: unknown) {
+      // Deleted after the bucket was listed
+      if ((err as Error).name === 'NotFound') return undefined;
+
+      // A new upload applies the options, but deletes the tags of the object
+      if (hasSameETag && !objectOptions.configHash) {
         uncheckedKeys.push(key);
         return 'unchecked';
       }
@@ -278,7 +281,7 @@ export async function uploadDirectory(
         localMD5 = computeBufferMD5(buffer);
       }
 
-      const stored = await findSameObject(entry.s3Key, localMD5);
+      const stored = await findSameObject(entry, localMD5);
       if (
         stored === 'unchecked' ||
         (stored && (await updateOptions(entry, stored, localMD5)))
@@ -319,7 +322,7 @@ export async function uploadDirectory(
   warnArchived(archivedKeys, bucket, log);
   if (uncheckedKeys.length > 0) {
     log?.warning(
-      `Could not check the options of ${uncheckedKeys.length} files in ${bucket}, such as the ACL, so they were not updated. Check the s3:GetObject permission: ${summarize(uncheckedKeys)}`,
+      `Could not check the options of ${uncheckedKeys.length} files in ${bucket}. If you removed acl or params, these files can still have the old values, such as a public ACL. Check the s3:GetObject permission: ${summarize(uncheckedKeys)}`,
     );
   }
   if (reuploadedKeys.length > 0) {

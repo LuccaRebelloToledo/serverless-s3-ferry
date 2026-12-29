@@ -899,6 +899,22 @@ describe('S3FerryCore', () => {
       );
     });
 
+    it('accepts an empty localDir when the bucket only has files of another stage', async () => {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'config.prod.json', ETag: '"old"' }] });
+
+      await createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: '.',
+          params: [{ '*.prod.json': { OnlyForStage: 'prod' } }],
+        },
+      ]).sync();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
     it('accepts an empty localDir when the bucket only has the folder itself', async () => {
       s3Mock
         .on(ListObjectsV2Command)
