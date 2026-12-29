@@ -1,4 +1,4 @@
-import { DEFAULT_EXCLUDE, normalizePattern, SECRET_FILES } from '@shared';
+import { DEFAULT_EXCLUDE, SECRET_FILES } from '@shared';
 import { Minimatch } from 'minimatch';
 
 export type ExcludeMatcher = (relativePath: string) => boolean;
@@ -9,11 +9,8 @@ interface Rule {
   onlyDirectories: boolean;
 }
 
-// Git ignores patterns such as `./a` and `a//b`. Here that would publish the files
-const normalize = (pattern: string) =>
-  pattern.startsWith('!')
-    ? `!${normalizePattern(pattern.slice(1))}`
-    : normalizePattern(pattern);
+// Git ignores patterns that start with `./`. Here that would publish the files
+const normalize = (pattern: string) => pattern.replace(/^(!?)\.\//, '$1/');
 
 // Same rules as .gitignore: the last matching pattern wins, `!` allows a path
 // again unless its directory is left out, a pattern without a slash matches at

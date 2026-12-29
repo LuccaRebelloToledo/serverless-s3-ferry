@@ -29,8 +29,6 @@ describe('createObjectOptionsResolver', () => {
       ['js/app.css', '*.{js,css}'],
       ['index.html', '/index.html'],
       ['index.html', './index.html'],
-      ['index.html', './/index.html'],
-      ['js/app.js', 'js//*.js'],
       ['js/app.js', 'js/*.js'],
       ['js/deep/app.js', 'js/**/*.js'],
       ['app.js', '**/*.js'],

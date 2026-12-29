@@ -103,6 +103,7 @@ The default `private` is gone. S3 already makes files private, and refuses most 
 - When several patterns match a file, their options are merged. The metadata step used to keep only the last one.
 - An item with several patterns applies each one. Before, every option went to the first pattern.
 - `params` with the wrong format, option names that start in lower case, such as `acl`, and `OnlyForStage` without a value are errors.
+- A pattern with an empty folder name, such as `img//*.jpg`, is an error. It usually comes from an empty variable.
 - Patterns that match no file are reported.
 
 ## Options are updated only when they change

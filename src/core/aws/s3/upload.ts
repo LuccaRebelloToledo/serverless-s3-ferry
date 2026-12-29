@@ -6,6 +6,7 @@ import {
   type HeadObjectCommandOutput,
   type PutObjectCommandInput,
   type S3Client,
+  type S3ServiceException,
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import {
@@ -201,11 +202,20 @@ export async function uploadDirectory(
         head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5;
       return hasSameETag || hasSameHash ? head : undefined;
     } catch (err: unknown) {
+      const { name, $metadata } = err as S3ServiceException;
+      const status = $metadata?.httpStatusCode ?? 500;
       // Deleted after the bucket was listed
-      if ((err as Error).name === 'NotFound') return undefined;
+      if (status === 404) return undefined;
+      // Only a refused request is worked around, not a temporary problem
+      if (status >= 500) {
+        throw new S3OperationError(
+          `Cannot read the metadata of ${bucket}/${key}: ${name}`,
+          bucket,
+        );
+      }
 
       // A new upload applies the options, but deletes the tags of the object
-      if (hasSameETag && !objectOptions.configHash) {
+      if (hasSameETag && (!objectOptions.configHash || isArchived(remote))) {
         uncheckedKeys.push(key);
         return 'unchecked';
       }
@@ -291,8 +301,12 @@ export async function uploadDirectory(
         return;
       }
 
+      const remote = remoteByKey.get(entry.s3Key);
+      const storageClass =
+        stored?.StorageClass ??
+        (remote?.ETag === localMD5 ? remote.StorageClass : undefined);
       const putParams: PutObjectCommandInput = {
-        ...(stored?.StorageClass && { StorageClass: stored.StorageClass }),
+        ...(storageClass && { StorageClass: storageClass }),
         ...entry.objectOptions.params,
         Bucket: bucket,
         Key: entry.s3Key,

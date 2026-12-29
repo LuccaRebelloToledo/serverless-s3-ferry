@@ -320,7 +320,7 @@ exclude:
   - '!.env.example'
 ```
 
-The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
+The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. A pattern with an empty folder name, such as `/drafts//`, is an error, because it usually comes from an empty variable. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
 
 A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that match in any folder, such as `*.pem`, `private/` or `**/private/*`. A pattern with a fixed path, such as `/ui/private/`, only describes `localDir`. The comparison starts inside the allowed folder, so its own name never matches.
 

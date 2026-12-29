@@ -30,6 +30,7 @@ export async function listAllObjects(
             Key: obj.Key,
             ETag: obj.ETag,
             Size: obj.Size,
+            ...(obj.StorageClass && { StorageClass: obj.StorageClass }),
           });
         }
       }

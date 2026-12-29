@@ -1,4 +1,4 @@
-import type { ObjectCannedACL } from '@aws-sdk/client-s3';
+import type { ObjectCannedACL, ObjectStorageClass } from '@aws-sdk/client-s3';
 
 /** Options of the S3 upload request, as written in serverless.yml */
 export type ObjectParams = Record<string, unknown>;
@@ -7,6 +7,7 @@ export interface S3Object {
   Key: string;
   ETag?: string;
   Size?: number;
+  StorageClass?: ObjectStorageClass;
 }
 
 export interface UploadDirOptions {
