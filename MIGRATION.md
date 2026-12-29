@@ -9,7 +9,7 @@ Before you update:
 1. Use Node.js 24 or later, also in CI.
 2. In scripts and CI, replace `sls s3ferry bucket -b <name>` with `sls s3ferry -b <name>`.
 3. If a `bucketPrefix` has no `/` at the end, read [its section](#bucketprefix-is-always-a-folder). The files move to a folder.
-4. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public.
+4. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public. Skip this if the bucket has ACLs disabled, because then the old ACLs have no effect and S3 can refuse new ones.
 5. Look for `ACL` in `params`. It was ignored, and now it is applied.
 6. If your site needs `.env*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` or `.DS_Store` files, allow them with `exclude`. They are no longer uploaded.
 7. If your build creates links to other folders, add those folders to `allowedLinkTargets`.
@@ -47,7 +47,7 @@ Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
 ## `enabled: false` turns everything off
 
-A disabled entry no longer updates bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack.
+A disabled entry no longer updates bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack. In that case the plugin warns that the folder is not protected from other entries.
 
 ## `preCommand`
 

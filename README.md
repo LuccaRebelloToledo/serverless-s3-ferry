@@ -98,7 +98,7 @@ custom:
       localDir: path/to/another
 
     # ... but can also reference it from the output of another stack,
-    # see https://www.serverless.com/framework/docs/providers/aws/guide/variables#reference-cloudformation-outputs
+    # see https://www.serverless.com/framework/docs/guides/variables/aws/cf-stack
     - bucketName: ${cf:another-cf-stack-name.ExternalBucketOutputKey}
       localDir: path
 
