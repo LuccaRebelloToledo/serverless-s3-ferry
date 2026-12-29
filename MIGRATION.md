@@ -69,3 +69,30 @@ It used to delete the files of every entry. If the bucket belongs to the stack, 
 - Sync fails when S3 refuses to delete a file. Before, it reported success.
 - `--bucket` with a name that is not in the configuration fails. Before, it did nothing and reported success.
 - When an entry fails, the others finish first, including their metadata and tags, and every failure is reported.
+
+## `acl` is only sent when you set it
+
+The default `private` is gone. S3 already makes files private, and refuses most ACLs in buckets that have them disabled. An unknown ACL name is now an error.
+
+## `params`
+
+- A pattern without a slash matches in any folder. `index.html` now also matches `docs/index.html`. Write `/index.html` for the root only.
+- Patterns also match names that start with a dot.
+- `ContentType`, `Metadata` and `ACL` set here are used. Before, the plugin replaced them. **Check your `ACL` values:** one that was ignored, such as `public-read`, now makes files public.
+- When several patterns match a file, their options are merged. The metadata step used to keep only the last one.
+- An item with several patterns applies each one. Before, every option went to the first pattern.
+- `params` with the wrong format, option names with the wrong case, such as `acl`, and `OnlyForStage` without a value are errors.
+- Patterns that match no file are reported.
+
+## Options are updated only when they change
+
+Files with `params` used to be copied on every deploy, and changes to `acl` did not reach files whose content was the same. Now each file is updated once, when its options change.
+
+- In the first deploy, files with `acl`, `params` or `defaultContentType` are updated once.
+- 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix the ones that are in `localDir` in one deploy. Archived files (Glacier) keep their ACL until you restore them and sync again, so sync right after the restore.
+- `s3:GetObject` is now used for every unchanged file. Without it, files are uploaded again on every deploy, with a warning.
+- Files with spaces or accents in their names are now updated. Before, this step failed or created a second file with an encoded name.
+
+## `OnlyForStage` uses the stage of the service
+
+Without `--stage`, it now uses `provider.stage` or the default, `dev`. Before, these files were not uploaded.

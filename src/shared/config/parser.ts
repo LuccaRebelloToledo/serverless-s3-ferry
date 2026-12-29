@@ -7,11 +7,13 @@ import {
   MIN_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS,
   MIN_PART_SIZE,
   MIN_QUEUE_SIZE,
-  type ParamEntry,
+  type ObjectParams,
+  ONLY_FOR_STAGE_KEY,
   type ParamMatcher,
   type RawBucketConfig,
   type RawS3FerryConfig,
-  type S3Params,
+  S3_CONFIG_HASH_METADATA_KEY,
+  S3_CONTENT_MD5_METADATA_KEY,
 } from '@shared';
 
 type RawConfig = RawS3FerryConfig | RawBucketConfig[] | undefined;
@@ -76,6 +78,104 @@ function parseTextList(name: string, value: unknown): string[] {
     );
   }
   return value;
+}
+
+function parseAcl(name: string, value: unknown): ObjectCannedACL | undefined {
+  if (value == null) return undefined;
+
+  const names = Object.values(ObjectCannedACL);
+  const acl = names.find((item) => item === value);
+  if (acl) return acl;
+  throw new ConfigValidationError(
+    `Invalid custom.s3Ferry: ${name} must be one of ${names.join(', ')}`,
+  );
+}
+
+function isMap(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseParams(value: unknown): ParamMatcher[] {
+  if (value == null) return [];
+
+  const items: unknown[] = Array.isArray(value) ? value : [value];
+  const rules = items.flatMap((item) =>
+    isMap(item) ? Object.entries(item) : [['', item]],
+  ) as [string, unknown][];
+  if (
+    !Array.isArray(value) ||
+    !rules.every(([glob, params]) => glob && (params === null || isMap(params)))
+  ) {
+    throw new ConfigValidationError(
+      "Invalid custom.s3Ferry: params must be a list of patterns with their options, as in - '*.js': { CacheControl: no-cache }",
+    );
+  }
+  return rules.map(([glob, params]) => ({
+    glob,
+    params: parseObjectParams((params ?? {}) as ObjectParams),
+  }));
+}
+
+function parseObjectParams(params: ObjectParams): ObjectParams {
+  // The AWS SDK ignores unknown names, and `acl: private` would do nothing
+  for (const name of Object.keys(params)) {
+    const isMisspelled = ['ACL', ONLY_FOR_STAGE_KEY].some(
+      (known) => name !== known && name.toLowerCase() === known.toLowerCase(),
+    );
+    if (isMisspelled || !/^[A-Z]/.test(name)) {
+      throw new ConfigValidationError(
+        `Invalid custom.s3Ferry: unknown option '${name}' in params. Names are written as in the S3 API, such as CacheControl, ACL and OnlyForStage`,
+      );
+    }
+  }
+  parseAcl('ACL in params', params['ACL']);
+
+  // An empty variable would publish the file in every stage
+  const stage = params[ONLY_FOR_STAGE_KEY];
+  if (
+    ONLY_FOR_STAGE_KEY in params &&
+    (typeof stage !== 'string' || stage === '')
+  ) {
+    throw new ConfigValidationError(
+      'Invalid custom.s3Ferry: OnlyForStage must be the name of a stage',
+    );
+  }
+
+  return params['Metadata'] == null
+    ? params
+    : { ...params, Metadata: parseMetadata(params['Metadata']) };
+}
+
+// S3 returns the names in lower case and the values as text
+function parseMetadata(value: unknown): Record<string, string> {
+  if (
+    !isMap(value) ||
+    Object.values(value).some(
+      (item) => item == null || typeof item === 'object',
+    )
+  ) {
+    throw new ConfigValidationError(
+      'Invalid custom.s3Ferry: Metadata must be a list of names and text values',
+    );
+  }
+
+  const metadata = Object.fromEntries(
+    Object.entries(value).map(([name, item]) => [
+      name.toLowerCase(),
+      String(item),
+    ]),
+  );
+  for (const name of [
+    S3_CONTENT_MD5_METADATA_KEY,
+    S3_CONFIG_HASH_METADATA_KEY,
+  ]) {
+    if (name in metadata) {
+      throw new ConfigValidationError(
+        `Invalid custom.s3Ferry: the Metadata name '${name}' is used by the plugin`,
+      );
+    }
+  }
+  return metadata;
 }
 
 export function isBucketEnabled(raw: RawBucketConfig): boolean {
@@ -165,7 +265,7 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     bucketNameKey: raw.bucketNameKey,
     localDir: raw.localDir,
     bucketPrefix: parsePrefix(raw.bucketPrefix),
-    acl: raw.acl ?? ObjectCannedACL.private,
+    acl: parseAcl('acl', raw.acl),
     enabled: isBucketEnabled(raw),
     exclude: parseTextList('exclude', raw.exclude),
     allowedLinkTargets: parseTextList(
@@ -176,34 +276,13 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     defaultContentType: raw.defaultContentType,
     preCommand: raw.preCommand,
     preCommandTimeout,
-    params: raw.params ?? [],
+    params: parseParams(raw.params),
     bucketTags: raw.bucketTags,
     multipartThreshold: raw.multipartThreshold,
     partSize: raw.partSize,
     queueSize: raw.queueSize,
     abortIncompleteMultipartUploadDays: raw.abortIncompleteMultipartUploadDays,
   };
-}
-
-export function extractMetaParams(config: ParamEntry): S3Params {
-  const validParams: S3Params = {};
-  for (const key of Object.keys(config)) {
-    Object.assign(validParams, config[key]);
-  }
-  return validParams;
-}
-
-export function buildParamMatchers(params: ParamEntry[]): ParamMatcher[] {
-  return params
-    .map((param) => {
-      const glob = Object.keys(param)[0];
-      if (!glob) return null;
-      return {
-        glob,
-        params: extractMetaParams(param),
-      };
-    })
-    .filter((matcher): matcher is ParamMatcher => !!matcher);
 }
 
 interface GetNoSyncOptions {

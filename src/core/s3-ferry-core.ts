@@ -16,7 +16,6 @@ import {
 import {
   type AwsProviderExtended,
   type BucketSyncConfig,
-  buildParamMatchers,
   ConfigValidationError,
   createExcludeMatcher,
   DEFAULT_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS,
@@ -76,7 +75,6 @@ type Failures = Map<ResolvedBucket, Error>;
 /** State shared by the steps of a full sync */
 interface FullSync {
   buckets: ResolvedBucket[];
-  localFiles: LocalFilesCache;
   /** Entries that failed. The next steps skip them */
   failures: Failures;
 }
@@ -119,17 +117,15 @@ export class S3FerryCore {
 
     const run: FullSync = {
       buckets: resolvedBuckets,
-      localFiles: new Map(),
       failures: new Map(),
     };
     await this.sync(undefined, run);
-    await this.syncMetadata(undefined, run);
     await this.syncBucketTags(undefined, run);
     throwFailures(run.failures);
   }
 
   async sync(invokedAsCommand?: boolean, run?: FullSync): Promise<void> {
-    const localFilesCache: LocalFilesCache = run?.localFiles ?? new Map();
+    const localFilesCache: LocalFilesCache = new Map();
 
     return this.forEachBucket({
       prepare: (buckets) => this.prepareLocalFiles(buckets, localFilesCache),
@@ -166,8 +162,6 @@ export class S3FerryCore {
             });
           }
 
-          const paramMatchers = buildParamMatchers(config.params);
-
           await uploadDirectory({
             s3Client: this.getS3Client(),
             localDir,
@@ -184,13 +178,13 @@ export class S3FerryCore {
               ),
             isKept: (relativePath) => isKeptForOthers(resolved, relativePath),
             defaultContentType: config.defaultContentType,
-            params: paramMatchers,
+            params: config.params,
             maxConcurrency: DEFAULT_MAX_CONCURRENCY,
             multipartThreshold: config.multipartThreshold,
             partSize: config.partSize,
             queueSize: config.queueSize,
             progress: bucketProgress,
-            stage: this.stage,
+            stage: this.getStage(),
             log: this.log,
             localFiles: files,
           });
@@ -254,27 +248,20 @@ export class S3FerryCore {
     });
   }
 
-  async syncMetadata(
-    invokedAsCommand?: boolean,
-    run?: FullSync,
-  ): Promise<void> {
+  /** For the metadata command. sync() already updates the metadata */
+  async syncMetadata(invokedAsCommand?: boolean): Promise<void> {
     return this.forEachBucket({
       taskMessage: 'Syncing bucket metadata',
-      run,
       invokedAsCommand,
       successMessage: 'Synced bucket metadata',
       process: async (resolved) => {
         const { config, bucketName } = resolved;
-        if (config.params.length === 0) return;
-
         const localDir = this.getLocalDir(config);
         // Nothing is deleted here, so an incomplete list is only logged
-        const { files } =
-          run?.localFiles.get(config) ??
-          this.listLocalFiles({
-            ...resolved,
-            config: { ...config, deleteRemoved: false },
-          });
+        const { files } = this.listLocalFiles({
+          ...resolved,
+          config: { ...config, deleteRemoved: false },
+        });
 
         const bucketProgress = this.progress.create({
           message: `${localDir}: sync bucket metadata to ${bucketName} (0%)`,
@@ -285,11 +272,11 @@ export class S3FerryCore {
             s3Client: this.getS3Client(),
             localDir,
             bucket: bucketName,
-            bucketPrefix: config.bucketPrefix,
+            prefix: config.bucketPrefix,
             acl: config.acl,
             defaultContentType: config.defaultContentType,
             params: config.params,
-            stage: this.stage,
+            stage: this.getStage(),
             progress: bucketProgress,
             log: this.log,
             localFiles: files,
@@ -586,6 +573,11 @@ export class S3FerryCore {
 
   private isOffline(): boolean {
     return this.offline || !!env[IS_OFFLINE_ENV];
+  }
+
+  // Also knows the stage of serverless.yml, and the default one
+  private getStage(): string {
+    return this.stage ?? this.provider.getStage();
   }
 
   private getS3Client(): S3Client {

@@ -6,6 +6,7 @@ import {
   TEST_REGION,
   TEST_SECRET_KEY,
   TEST_STACK_NAME,
+  TEST_STAGE,
 } from './constants';
 
 export function createTestS3Client(): S3Client {
@@ -15,6 +16,7 @@ export function createTestS3Client(): S3Client {
 type MockProvider = {
   cachedCredentials?: AwsProviderExtended['cachedCredentials'] | null;
   getRegion: () => string;
+  getStage: () => string;
   getCredentials: () =>
     | Record<string, unknown>
     | Promise<Record<string, unknown>>;
@@ -26,6 +28,7 @@ export function mockProvider(
 ): MockProvider {
   return {
     getRegion: () => TEST_REGION,
+    getStage: () => TEST_STAGE,
     getCredentials: () => ({}),
     cachedCredentials: undefined,
     naming: { getStackName: () => TEST_STACK_NAME },

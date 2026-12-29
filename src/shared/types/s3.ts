@@ -1,6 +1,7 @@
 import type { ObjectCannedACL } from '@aws-sdk/client-s3';
 
-export type S3Params = Record<string, string>;
+/** Options of the S3 upload request, as written in serverless.yml */
+export type ObjectParams = Record<string, unknown>;
 
 export interface S3Object {
   Key: string;
@@ -12,7 +13,7 @@ export interface UploadDirOptions {
   localDir: string;
   bucket: string;
   prefix: string;
-  acl: ObjectCannedACL;
+  acl?: ObjectCannedACL;
   deleteRemoved: boolean;
   defaultContentType?: string;
   params?: ParamMatcher[];
@@ -24,12 +25,7 @@ export interface UploadDirOptions {
 
 export interface ParamMatcher {
   glob: string;
-  params: S3Params;
-}
-
-export interface FileToSync {
-  name: string;
-  params: S3Params;
+  params: ObjectParams;
 }
 
 export interface Tag {

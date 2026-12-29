@@ -1,5 +1,5 @@
 import type { ObjectCannedACL } from '@aws-sdk/client-s3';
-import type { S3Params } from './s3';
+import type { ObjectParams, ParamMatcher } from './s3';
 
 export interface RawS3FerryConfig {
   buckets?: RawBucketConfig[];
@@ -10,7 +10,7 @@ export interface RawS3FerryConfig {
 }
 
 export interface ParamEntry {
-  [glob: string]: S3Params;
+  [glob: string]: ObjectParams | null;
 }
 
 export interface BucketSyncConfig {
@@ -18,7 +18,7 @@ export interface BucketSyncConfig {
   bucketNameKey?: string;
   localDir: string;
   bucketPrefix: string;
-  acl: ObjectCannedACL;
+  acl?: ObjectCannedACL;
   enabled: boolean;
   exclude: string[];
   allowedLinkTargets: string[];
@@ -26,14 +26,16 @@ export interface BucketSyncConfig {
   defaultContentType?: string;
   preCommand?: string;
   preCommandTimeout: number;
-  params: ParamEntry[];
-  bucketTags?: S3Params;
+  params: ParamMatcher[];
+  bucketTags?: Record<string, string>;
   multipartThreshold?: number;
   partSize?: number;
   queueSize?: number;
   abortIncompleteMultipartUploadDays?: number | false;
 }
 
-export interface RawBucketConfig extends Partial<BucketSyncConfig> {
+export interface RawBucketConfig
+  extends Partial<Omit<BucketSyncConfig, 'params'>> {
+  params?: ParamEntry[];
   [key: string]: unknown;
 }
