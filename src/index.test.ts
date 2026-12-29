@@ -361,6 +361,8 @@ describe('ServerlessS3Ferry', () => {
     });
 
     it('deletes remote files when deleteRemoved is true', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      s3Mock.on(PutObjectCommand).resolves({});
       s3Mock.on(ListObjectsV2Command).resolves({
         Contents: [{ Key: 'old.txt', ETag: '"abc"' }],
       });

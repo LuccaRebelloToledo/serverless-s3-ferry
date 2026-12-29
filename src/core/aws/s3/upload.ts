@@ -15,6 +15,7 @@ import {
   DEFAULT_PART_SIZE,
   DEFAULT_QUEUE_SIZE,
   type ErrorLogger,
+  type ExcludeMatcher,
   getLocalFiles,
   MAX_OBJECT_SIZE,
   MAX_PARTS_PER_UPLOAD,
@@ -25,6 +26,7 @@ import {
   type S3Object,
   S3OperationError,
   type S3Params,
+  summarize,
   toS3Path,
   type UploadDirOptions,
 } from '@shared';
@@ -40,6 +42,7 @@ interface UploadDirectoryOptions extends UploadDirOptions {
   stage?: string;
   log?: ErrorLogger;
   localFiles?: string[];
+  isExcluded?: ExcludeMatcher;
 }
 
 interface FileProcessEntry {
@@ -174,6 +177,7 @@ export async function uploadDirectory(
     progress,
     stage,
     log,
+    isExcluded,
   } = options;
 
   const localFiles =
@@ -214,12 +218,20 @@ export async function uploadDirectory(
 
   // Determine files to delete (exist remotely but not locally)
   const keysToDelete: string[] = [];
-  if (deleteRemoved) {
-    for (const remoteKey of remoteByKey.keys()) {
-      if (!localKeys.has(remoteKey)) {
-        keysToDelete.push(remoteKey);
-      }
+  const excludedKeys: string[] = [];
+  for (const remoteKey of remoteByKey.keys()) {
+    if (localKeys.has(remoteKey)) continue;
+
+    if (isExcluded?.(remoteKey.slice(prefix.length))) {
+      excludedKeys.push(remoteKey);
+    } else if (deleteRemoved) {
+      keysToDelete.push(remoteKey);
     }
+  }
+  if (excludedKeys.length > 0) {
+    log?.warning(
+      `Kept ${excludedKeys.length} remote files in ${bucket} that match exclude. Delete them yourself if they should not be there: ${summarize(excludedKeys)}`,
+    );
   }
 
   const totalOperations =

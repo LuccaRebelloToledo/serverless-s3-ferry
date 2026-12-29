@@ -65,6 +65,19 @@ export function getBucketConfigs(
   return null;
 }
 
+function parseTextList(name: string, value: unknown): string[] {
+  if (value == null) return [];
+  if (
+    !Array.isArray(value) ||
+    !value.every((item) => typeof item === 'string' && item !== '')
+  ) {
+    throw new ConfigValidationError(
+      `Invalid custom.s3Ferry: ${name} must be a list of text values`,
+    );
+  }
+  return value;
+}
+
 export function isBucketEnabled(raw: RawBucketConfig): boolean {
   return parseBoolean('enabled', raw.enabled, true);
 }
@@ -154,6 +167,11 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     bucketPrefix: parsePrefix(raw.bucketPrefix),
     acl: raw.acl ?? ObjectCannedACL.private,
     enabled: isBucketEnabled(raw),
+    exclude: parseTextList('exclude', raw.exclude),
+    allowedLinkTargets: parseTextList(
+      'allowedLinkTargets',
+      raw.allowedLinkTargets,
+    ),
     deleteRemoved: parseBoolean('deleteRemoved', raw.deleteRemoved, true),
     defaultContentType: raw.defaultContentType,
     preCommand: raw.preCommand,

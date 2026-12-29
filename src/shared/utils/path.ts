@@ -10,7 +10,7 @@ export function isSameOrNested(first: string, second: string): boolean {
   return isInside(first, second) || isInside(second, first);
 }
 
-function isInside(parent: string, child: string): boolean {
+export function isInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
   // Absolute when the paths are on different Windows drives
   return relative.split(path.sep)[0] !== '..' && !path.isAbsolute(relative);

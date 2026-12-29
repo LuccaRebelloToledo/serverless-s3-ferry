@@ -582,7 +582,7 @@ describe('syncDirectoryMetadata', () => {
 
     it('processes other hidden files with matching glob patterns', async () => {
       fs.writeFileSync(path.join(tmpDir, '.gitignore'), 'ignored');
-      fs.writeFileSync(path.join(tmpDir, '.env'), 'vars');
+      fs.writeFileSync(path.join(tmpDir, '.htaccess'), 'rules');
 
       s3Mock.on(CopyObjectCommand).resolves({});
 
@@ -600,7 +600,7 @@ describe('syncDirectoryMetadata', () => {
       const calls = s3Mock.commandCalls(CopyObjectCommand);
       expect(calls).toHaveLength(2);
       const keys = calls.map((c) => c.args[0].input.Key).sort();
-      expect(keys).toContain('.env');
+      expect(keys).toContain('.htaccess');
       expect(keys).toContain('.gitignore');
     });
   });

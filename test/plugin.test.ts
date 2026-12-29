@@ -162,6 +162,74 @@ describe('compiled plugin against a local S3 server', () => {
     expect(await remoteKeys()).toEqual(['index.html', 'uploads/tenant/a.txt']);
   });
 
+  it('keeps every object when the build is empty or incomplete', async () => {
+    await putRemote('index.html', 'app.js');
+    const config = [{ bucketName: BUCKET, localDir: 'dist' }];
+
+    fs.mkdirSync(path.join(servicePath, 'dist'));
+    await expect(deploy(config)).rejects.toThrow('has no files to upload');
+
+    write('dist/index.html');
+    fs.symlinkSync('missing', path.join(servicePath, 'dist', 'app.js'));
+    await expect(deploy(config)).rejects.toThrow('cannot read');
+
+    expect(await remoteKeys()).toEqual(['app.js', 'index.html']);
+  });
+
+  it('does not publish secrets and keeps excluded remote files', async () => {
+    write('dist/index.html');
+    write('dist/.env');
+    write('dist/.env.example');
+    write('dist/.git/config');
+    write('dist/.well-known/security.txt');
+    write('dist/app.js.map');
+    await putRemote('old.js.map', 'old.js');
+
+    await deploy([
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        exclude: ['*.map', '!.env.example'],
+      },
+    ]);
+
+    expect(await remoteKeys()).toEqual([
+      '.env.example',
+      '.well-known/security.txt',
+      'index.html',
+      'old.js.map',
+    ]);
+  });
+
+  it('publishes linked folders only when they are allowed', async () => {
+    write('app/dist/index.html');
+    write('packages/ui/logo.svg');
+    fs.symlinkSync(
+      '../../packages/ui',
+      path.join(servicePath, 'app', 'dist', 'ui'),
+    );
+    const entry = { bucketName: BUCKET, localDir: 'app/dist' };
+
+    await expect(deploy([entry])).rejects.toThrow('allowedLinkTargets');
+    expect(await remoteKeys()).toEqual([]);
+
+    await deploy([{ ...entry, allowedLinkTargets: ['packages/ui'] }]);
+    expect(await remoteKeys()).toEqual(['index.html', 'ui/logo.svg']);
+  });
+
+  it('keeps linked files whose real folder is excluded', async () => {
+    write('dist/index.html');
+    write('dist/releases/v2/a.js');
+    fs.symlinkSync('releases/v2', path.join(servicePath, 'dist', 'latest'));
+    await putRemote('latest/a.js', 'old.js');
+
+    await deploy([
+      { bucketName: BUCKET, localDir: 'dist', exclude: ['/releases/'] },
+    ]);
+
+    expect(await remoteKeys()).toEqual(['index.html', 'latest/a.js']);
+  });
+
   it('uploads what preCommand builds and deletes only what it no longer builds', async () => {
     await putRemote('index.html', 'old.js');
 
