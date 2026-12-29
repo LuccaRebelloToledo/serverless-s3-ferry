@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  # Everything except the publish job, to test changes in this file
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+
+permissions: {}
 
 jobs:
   security:
@@ -16,53 +22,115 @@ jobs:
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: javascript-typescript
+          build-mode: none
           queries: security-extended
 
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v4
-
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:javascript-typescript"
 
-  publish:
-    name: Build, validate and publish
+  # Runs code of the dependencies, so it can't publish
+  build:
+    name: Build and validate
     runs-on: ubuntu-latest
-    needs: security
-    
     permissions:
       contents: read
-      id-token: write # Required for OIDC
+    outputs:
+      node-version: ${{ steps.node.outputs.node-version }}
+
+    services:
+      # Local AWS server for the integration tests (motoserver/moto 5.2.7)
+      moto:
+        image: motoserver/moto@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 5055:5000
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js runtime
-        uses: actions/setup-node@v4
+        id: node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
-          registry-url: "https://registry.npmjs.org"
-          cache: "npm"
+          # A cache written by another workflow could change the package
+          package-manager-cache: false
+
+      - name: Check that the tag matches the version
+        if: github.event_name == 'push'
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
 
       - name: Install dependencies (clean install)
         run: npm ci
 
-      - name: Compile TypeScript project
-        run: npm run build
-
       - name: Run production dependency security audit
         run: npm audit --omit=dev --audit-level=high
 
-      - name: Execute tests
-        run: npm test
+      - name: Lint and type check
+        run: npm run lint:ci
+
+      - name: Run tests with coverage
+        run: npm run coverage
+
+      - name: Compile TypeScript project
+        run: npm run build
+
+      - name: Load compiled plugin
+        run: npm run test:dist
+
+      - name: Run integration tests
+        run: |
+          curl --silent --fail --output /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5055/moto-api/
+          npm run test:integration
+
+      - name: Pack
+        run: npm pack --ignore-scripts
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: serverless-s3-ferry-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Can publish, so it runs no code of the repository or of the dependencies
+  publish:
+    name: Publish to npm
+    if: github.event_name == 'push'
+    needs: [security, build]
+    runs-on: ubuntu-latest
+    # Waits for an approval
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/serverless-s3-ferry
+    permissions:
+      id-token: write # Required for OIDC
+
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+
+      - name: Setup Node.js runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.build.outputs.node-version }}
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
 
       - name: Publish package to npm registry
-        run: npm publish --provenance
+        run: npm publish ./serverless-s3-ferry-*.tgz --provenance --ignore-scripts

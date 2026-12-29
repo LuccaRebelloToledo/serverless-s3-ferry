@@ -2,10 +2,11 @@
 
 ## Supported Versions
 
-| Version | Supported |
-| ------- | --------- |
-| 1.x     | Yes       |
-| < 1.0   | No        |
+| Version | Supported                            |
+| ------- | ------------------------------------ |
+| 3.x     | Yes                                  |
+| 2.x     | Critical fixes only, until 2027-04-30 |
+| < 2.0   | No                                   |
 
 ## Reporting a Vulnerability
 

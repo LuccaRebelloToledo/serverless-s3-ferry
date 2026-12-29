@@ -76,6 +76,18 @@ npm run test:integration
 4. Ensure the linter is clean (`npm run lint`)
 5. Open a pull request against `main`
 
+## Releasing
+
+For maintainers. A published version can't be replaced.
+
+1. Bump the version in a release pull request and merge it.
+2. Push the tag, such as `v3.0.0`. It must match the version in `package.json`.
+3. The Release workflow builds and tests the package. Then the `publish` job waits for an approval in the `npm` environment: open the run on GitHub and select **Review deployments**.
+
+npm accepts the package only from this workflow, as a [trusted publisher](https://docs.npmjs.com/trusted-publishers) with these values: repository `LuccaRebelloToledo/serverless-s3-ferry`, workflow `release.yml`, environment `npm`, and `npm publish` as an allowed action.
+
+A fix for 2.x is released from a branch of the last 2.x tag. It needs this workflow, with `--tag v2` in `npm publish`, so that `latest` stays on 3.x.
+
 ## Reporting Issues
 
 Use the [GitHub issue tracker](https://github.com/LuccaRebelloToledo/serverless-s3-ferry/issues) to report bugs or request features.
