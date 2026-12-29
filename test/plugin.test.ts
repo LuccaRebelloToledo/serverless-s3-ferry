@@ -376,7 +376,7 @@ describe('compiled plugin against a local S3 server', () => {
     await deploy([entry]);
     const before = await head('video.bin');
 
-    await runHook('s3ferry:metadata', [{ ...entry, params }]);
+    await runHook('s3ferry:metadata:metadata', [{ ...entry, params }]);
 
     const after = await head('video.bin');
     expect(after.CacheControl).toBe('no-cache');
@@ -424,6 +424,25 @@ describe('compiled plugin against a local S3 server', () => {
     expect(LastModified).toEqual(first.LastModified);
   });
 
+  it('checks the owner of the bucket in every request', async () => {
+    write('dist/index.html');
+    write('dist/video.bin', Buffer.alloc(6 * 1024 * 1024, 7));
+    const entry = {
+      bucketName: BUCKET,
+      localDir: 'dist',
+      multipartThreshold: 5 * 1024 * 1024,
+      partSize: 5 * 1024 * 1024,
+      bucketTags: { env: 'dev' },
+      // The account of the local server
+      expectedBucketOwner: '123456789012',
+    };
+
+    await deploy([entry]);
+    await deploy([{ ...entry, acl: 'public-read' }]);
+
+    expect(await remoteKeys()).toEqual(['index.html', 'video.bin']);
+  });
+
   it('merges bucket tags and adds the lifecycle rule', async () => {
     write('dist/index.html');
     await s3.send(
@@ -434,7 +453,12 @@ describe('compiled plugin against a local S3 server', () => {
     );
 
     await deploy([
-      { bucketName: BUCKET, localDir: 'dist', bucketTags: { env: 'dev' } },
+      {
+        bucketName: BUCKET,
+        localDir: 'dist',
+        bucketTags: { env: 'dev' },
+        abortIncompleteMultipartUploadDays: 7,
+      },
     ]);
 
     const { TagSet } = await s3.send(

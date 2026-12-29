@@ -17,7 +17,6 @@ export const S3_CONTENT_MD5_METADATA_KEY = 'content-md5';
 export const S3_CONFIG_HASH_METADATA_KEY = 's3-ferry-config';
 
 // Lifecycle Rule Defaults
-export const DEFAULT_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS = 7;
 export const S3_FERRY_LIFECYCLE_RULE_ID = 's3-ferry-abort-incomplete-multipart';
 export const S3_NO_SUCH_LIFECYCLE_CONFIGURATION =
   'NoSuchLifecycleConfiguration';

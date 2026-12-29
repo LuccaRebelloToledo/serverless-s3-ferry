@@ -32,6 +32,7 @@ export interface BucketSyncConfig {
   partSize?: number;
   queueSize?: number;
   abortIncompleteMultipartUploadDays?: number | false;
+  expectedBucketOwner?: string;
 }
 
 export interface RawBucketConfig

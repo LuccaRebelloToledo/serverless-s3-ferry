@@ -24,6 +24,7 @@ import {
   ConfigValidationError,
   type Plugin,
   type RawBucketConfig,
+  type RawS3FerryConfig,
   S3FerryError,
 } from '@shared';
 import {
@@ -31,6 +32,7 @@ import {
   mockProgress,
   mockProvider,
   TEST_BUCKET,
+  TEST_ENDPOINT,
 } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
@@ -61,6 +63,12 @@ function mockLogging() {
     },
   } as unknown as Plugin.Logging;
 }
+
+// The configuration for a local S3 server
+const local = (buckets: RawBucketConfig[]): RawS3FerryConfig => ({
+  endpoint: TEST_ENDPOINT,
+  buckets,
+});
 
 describe('S3FerryCore', () => {
   const s3Mock = mockClient(S3Client);
@@ -180,7 +188,10 @@ describe('S3FerryCore', () => {
   });
 
   describe('local files used for deletion', () => {
-    function createCore(rawConfig: RawBucketConfig[], logging = mockLogging()) {
+    function createCore(
+      rawConfig: RawBucketConfig[] | RawS3FerryConfig,
+      logging = mockLogging(),
+    ) {
       return new S3FerryCore({
         provider: mockProvider() as unknown as AwsProviderExtended,
         rawConfig,
@@ -274,9 +285,9 @@ describe('S3FerryCore', () => {
     );
 
     it('neither rejects nor deletes for a missing localDir when offline', async () => {
-      const core = createCore([
-        { bucketName: TEST_BUCKET, localDir: 'not-built' },
-      ]);
+      const core = createCore(
+        local([{ bucketName: TEST_BUCKET, localDir: 'not-built' }]),
+      );
       core.setOffline();
 
       await expect(core.performFullSync()).resolves.toBeUndefined();
@@ -292,6 +303,106 @@ describe('S3FerryCore', () => {
       await expect(core.sync()).resolves.toBeUndefined();
 
       expect(deletedKeys()).toEqual([]);
+    });
+
+    it.each([
+      'performFullSync',
+      'sync',
+      'syncMetadata',
+      'syncBucketTags',
+      'clear',
+    ] as const)(
+      '%s does nothing when offline without an endpoint',
+      async (method) => {
+        const logging = mockLogging();
+        const marker = path.join(tmpDir, 'built');
+        const core = createCore(
+          [
+            {
+              bucketName: TEST_BUCKET,
+              localDir: '.',
+              preCommand: `touch "${marker}"`,
+              bucketTags: { env: 'dev' },
+            },
+          ],
+          logging,
+        );
+        core.setOffline();
+
+        await core[method]();
+
+        expect(s3Mock.calls()).toHaveLength(0);
+        expect(fs.existsSync(marker)).toBe(false);
+        expect(logging.log.warning).toHaveBeenCalledTimes(1);
+        expect(logging.log.warning).toHaveBeenCalledWith(
+          expect.stringMatching(/offline.*endpoint/),
+        );
+      },
+    );
+
+    it('warns once that endpoint is ignored outside offline', async () => {
+      const logging = mockLogging();
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      const core = createCore(
+        local([
+          { bucketName: TEST_BUCKET, localDir: '.', bucketTags: { a: 'b' } },
+          {
+            bucketName: 'other',
+            localDir: '.',
+            expectedBucketOwner: '111122223333',
+          },
+        ]),
+        logging,
+      );
+
+      await core.performFullSync();
+
+      expect(uploadedKeys()).toEqual(['index.html']);
+      expect(logging.log.warning).toHaveBeenCalledTimes(1);
+      expect(logging.log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/endpoint.*ignored/),
+      );
+    });
+
+    it('adds the lifecycle rule only when it is configured', async () => {
+      const entry = { bucketName: TEST_BUCKET, localDir: '.' };
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+
+      await createCore([entry]).sync();
+      expect(
+        s3Mock.commandCalls(GetBucketLifecycleConfigurationCommand),
+      ).toHaveLength(0);
+
+      await createCore([
+        { ...entry, abortIncompleteMultipartUploadDays: 3 },
+      ]).sync();
+      const [call] = s3Mock.commandCalls(
+        PutBucketLifecycleConfigurationCommand,
+      );
+      expect(
+        call?.args[0].input.LifecycleConfiguration?.Rules?.[0]
+          ?.AbortIncompleteMultipartUpload?.DaysAfterInitiation,
+      ).toBe(3);
+    });
+
+    it('uses one client per expectedBucketOwner', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
+      const entry = { bucketName: TEST_BUCKET, localDir: '.' };
+      const owner = { expectedBucketOwner: '111122223333' };
+
+      await createCore([
+        entry,
+        { ...entry, bucketName: 'second', ...owner },
+        { ...entry, bucketName: 'third', ...owner },
+      ]).sync();
+
+      const clients = Object.fromEntries(
+        s3Mock
+          .commandCalls(PutObjectCommand)
+          .map((call) => [call.args[0].input.Bucket, call.thisValue]),
+      );
+      expect(clients['second']).toBe(clients['third']);
+      expect(clients['second']).not.toBe(clients[TEST_BUCKET]);
     });
 
     it('leaves bucket lifecycle rules alone when the abort rule is disabled', async () => {
@@ -570,7 +681,9 @@ describe('S3FerryCore', () => {
     });
 
     it('deletes nothing for an empty localDir when offline', async () => {
-      const core = createCore([{ bucketName: TEST_BUCKET, localDir: '.' }]);
+      const core = createCore(
+        local([{ bucketName: TEST_BUCKET, localDir: '.' }]),
+      );
       core.setOffline();
 
       await expect(core.sync()).resolves.toBeUndefined();
@@ -684,7 +797,7 @@ describe('S3FerryCore', () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), 'content');
       fs.symlinkSync(os.tmpdir(), path.join(tmpDir, 'outside'));
       const core = createCore(
-        [{ bucketName: TEST_BUCKET, localDir: '.' }],
+        local([{ bucketName: TEST_BUCKET, localDir: '.' }]),
         logging,
       );
       core.setOffline();
@@ -795,7 +908,10 @@ describe('S3FerryCore', () => {
     };
     const SITE = { bucketName: TEST_BUCKET, localDir: 'site' };
 
-    function setup(rawConfig: RawBucketConfig[], bucket?: string) {
+    function setup(
+      rawConfig: RawBucketConfig[] | RawS3FerryConfig,
+      bucket?: string,
+    ) {
       const logging = mockLogging();
       const core = new S3FerryCore({
         provider: mockProvider() as unknown as AwsProviderExtended,
@@ -981,7 +1097,9 @@ describe('S3FerryCore', () => {
 
       it('keeps its folder without calling CloudFormation when offline', async () => {
         setRemote('old.js', 'docs/guide.html');
-        const { core } = setup([SITE, { ...KEYED, bucketNameKey: 'Docs' }]);
+        const { core } = setup(
+          local([SITE, { ...KEYED, bucketNameKey: 'Docs' }]),
+        );
         core.setOffline();
 
         await core.sync();
@@ -992,10 +1110,12 @@ describe('S3FerryCore', () => {
 
       it('deletes nothing when offline and the folder is not valid', async () => {
         setRemote('old.js');
-        const { core, log } = setup([
-          SITE,
-          { ...KEYED, bucketNameKey: 'Docs', bucketPrefix: '//' },
-        ]);
+        const { core, log } = setup(
+          local([
+            SITE,
+            { ...KEYED, bucketNameKey: 'Docs', bucketPrefix: '//' },
+          ]),
+        );
         core.setOffline();
 
         await core.sync();
@@ -1225,6 +1345,16 @@ describe('S3FerryCore', () => {
           .commandCalls(PutBucketTaggingCommand)
           .map((call) => call.args[0].input.Bucket),
       ).toEqual([TEST_BUCKET]);
+    });
+
+    it('does not report success when an entry of a full sync fails', async () => {
+      setRemote();
+      s3Mock.on(PutObjectCommand).rejects(new Error('AccessDenied'));
+      const { core, log } = setup([SITE]);
+
+      await expect(core.performFullSync(true)).rejects.toThrow('AccessDenied');
+
+      expect(log.success).not.toHaveBeenCalled();
     });
 
     it('reports failures of different steps together', async () => {

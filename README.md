@@ -148,7 +148,8 @@ resources:
 | `multipartThreshold` | number | `104857600` | File size in bytes above which streaming multipart upload is used (100 MB). Set to `0` to always use multipart. Must be >= 0 |
 | `partSize` | number | `16777216` | Size of each part in bytes for multipart upload (16 MB). Min: 5 MiB, Max: 5 GiB |
 | `queueSize` | number | `4` | Number of concurrent part uploads per file. Min: 1 |
-| `abortIncompleteMultipartUploadDays` | number \| false | `7` | Days after which incomplete multipart uploads are automatically aborted via S3 lifecycle rule. Min: 1. Set to `false` to disable |
+| `abortIncompleteMultipartUploadDays` | number | — | Adds a lifecycle rule to the bucket that deletes incomplete multipart uploads after this number of days. Min: 1. See [Multipart uploads](#multipart-uploads) |
+| `expectedBucketOwner` | string | — | ID of the AWS account that must own the bucket, in quotes. S3 refuses every request if another account owns it |
 
 ### Global options
 
@@ -156,8 +157,8 @@ These are set directly on the `s3Ferry` object (instead of using the array short
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `endpoint` | string | — | Custom S3 endpoint (e.g., for local development) |
-| `noSync` | boolean | `false` | Disable auto-sync on deploy/remove |
+| `endpoint` | string | — | URL of a local S3 server. Only used offline. See [Offline usage](#offline-usage) |
+| `noSync` | boolean | `false` | Disable auto-sync on deploy/remove. The hooks in `hooks` still sync |
 | `hooks` | string[] | — | Additional lifecycle hooks to trigger sync |
 | `buckets` | array | — | Bucket config list (required when using global options) |
 
@@ -174,7 +175,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 - `s3:DeleteObject` (if `deleteRemoved` is true)
 - `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
 - `s3:AbortMultipartUpload` (for cleanup of failed multipart uploads)
-- `s3:GetLifecycleConfiguration` and `s3:PutLifecycleConfiguration` (for configuring automatic abort of incomplete multipart uploads)
+- `s3:GetLifecycleConfiguration` and `s3:PutLifecycleConfiguration` (if `abortIncompleteMultipartUploadDays` is used)
 - `s3:GetBucketTagging` and `s3:PutBucketTagging` (if `bucketTags` is used)
 
 ### CloudFormation Permissions (optional)
@@ -186,36 +187,25 @@ Run `sls deploy` -- local directories are synced to their configured S3 prefixes
 
 Run `sls remove` -- S3 objects in the configured prefixes are removed, except for entries with `deleteRemoved: false`. CloudFormation can't remove a bucket that still has files or old versions, and the plugin warns when that is the case.
 
-Run `sls deploy --nos3ferry` -- deploy without syncing.
+Run `sls deploy --nos3ferry` -- deploy without syncing, also in the hooks of the `hooks` option.
 
 Run `sls remove --nos3ferry` -- remove the stack without deleting S3 objects.
 
 ### `sls s3ferry`
 
-Sync everything (files, metadata, and tags) on demand.
+Sync on demand, without a deploy.
 
-### `sls s3ferry:sync`
-Upload files, and update the options of the ones that did not change. Bucket tags are not updated.
+| Command | What it does |
+|---|---|
+| `sls s3ferry` | Syncs files and bucket tags |
+| `sls s3ferry sync` | Syncs files, including the options of the ones that did not change |
+| `sls s3ferry metadata` | Updates only the options (ACL, Cache-Control, etc.) of files that are already in the bucket |
+| `sls s3ferry tags` | Updates only the bucket tags |
 
-### `sls s3ferry:metadata`
-Update only the options (ACL, Cache-Control, etc.) of files that are already in the bucket.
-
-### `sls s3ferry:tags`
-Sync bucket tags only.
-
-### `sls s3ferry bucket`
-
-Sync everything for a specific bucket only.
+All of them accept `--bucket` (`-b`) to use only the entries of one bucket:
 
 ```sh
-sls s3ferry bucket -b my-static-site-assets
-```
-
-You can also append `:sync`, `:metadata` or `:tags` to the bucket command:
-
-```sh
-# Sync only metadata for a specific bucket
-sls s3ferry bucket:metadata -b my-static-site-assets
+sls s3ferry metadata -b my-static-site-assets
 ```
 
 ## Offline Usage
@@ -236,6 +226,8 @@ custom:
 ```
 
 As per [serverless-s3-local's instructions](https://github.com/ar90n/serverless-s3-local#triggering-aws-events-offline), once a local credentials profile is configured, run `sls offline start --aws-profile s3local` to sync to the local S3 bucket instead of Amazon S3.
+
+Without `endpoint`, the plugin does nothing when offline and shows a warning, so it never changes the real bucket. Outside offline, `endpoint` is ignored, also with a warning.
 
 > `bucketNameKey` will not work in offline mode and can only be used in conjunction with valid AWS credentials. Use `bucketName` instead.
 
@@ -282,7 +274,8 @@ Files larger than `multipartThreshold` (default 100 MB) are automatically upload
 - Memory-efficient streaming for large files
 - Concurrent part uploads for improved throughput
 - Automatic cleanup of incomplete uploads on failure (`leavePartsOnError: false`)
-- S3 lifecycle rule to abort incomplete multipart uploads after a configurable number of days (default: 7)
+
+If the process is killed during an upload, its parts stay in the bucket, and S3 charges for them. Set `abortIncompleteMultipartUploadDays` to delete them with a lifecycle rule. If your bucket belongs to a stack, prefer to declare the rule in its `LifecycleConfiguration`, because CloudFormation can remove rules that are not in the template.
 
 ```yaml
 custom:
@@ -292,7 +285,7 @@ custom:
       multipartThreshold: 104857600 # 100 MB - use multipart for files above this size
       partSize: 67108864 # 64 MB per part (recommended for files > 1 GB)
       queueSize: 4 # concurrent part uploads per file
-      abortIncompleteMultipartUploadDays: 7 # cleanup orphaned uploads after 7 days
+      abortIncompleteMultipartUploadDays: 7 # optional, deletes the parts of interrupted uploads
 ```
 
 The defaults (100 MB threshold, 16 MB part size) follow [AWS best practices](https://repost.aws/knowledge-center/s3-upload-large-files). Increase `partSize` to 64 MB for very large files (> 1 GB) to reduce the number of parts, or increase `queueSize` on high-bandwidth connections.

@@ -335,6 +335,32 @@ describe('parseBucketConfig', () => {
   });
 });
 
+describe('expectedBucketOwner', () => {
+  const parse = (expectedBucketOwner: unknown) =>
+    parseBucketConfig({
+      bucketName: 'bucket-b',
+      localDir: '.',
+      expectedBucketOwner,
+    } as RawBucketConfig).expectedBucketOwner;
+
+  it('accepts an account ID', () => {
+    expect(parse('012345678901')).toBe('012345678901');
+    expect(parse(undefined)).toBeUndefined();
+    expect(parse(null)).toBeUndefined();
+  });
+
+  // An empty variable must not turn the check off, and YAML drops the first
+  // zero of a number
+  it.each(['', '123', 'my-account', 12345678901, 123456789012])(
+    'rejects %j',
+    (value) => {
+      expect(() => parse(value)).toThrow(
+        'expectedBucketOwner must be an AWS account ID of 12 digits, in quotes',
+      );
+    },
+  );
+});
+
 describe('acl and params', () => {
   const parse = (options: Record<string, unknown>) =>
     parseBucketConfig({

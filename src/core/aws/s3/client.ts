@@ -10,6 +10,8 @@ interface CreateS3ClientOptions {
   provider: AwsProviderExtended;
   endpoint?: string | null;
   offline?: boolean;
+  /** Account ID. S3 refuses the requests if it doesn't own the bucket */
+  expectedBucketOwner?: string;
 }
 
 export function createS3Client(options: CreateS3ClientOptions): S3Client {
@@ -27,5 +29,29 @@ export function createS3Client(options: CreateS3ClientOptions): S3Client {
     config.forcePathStyle = true;
   }
 
-  return new S3Client(config);
+  const client = new S3Client(config);
+  if (options.expectedBucketOwner) {
+    checkBucketOwner(client, options.expectedBucketOwner);
+  }
+  return client;
+}
+
+// In the client, because lib-storage builds some of its requests itself
+function checkBucketOwner(client: S3Client, owner: string): void {
+  client.middlewareStack.add(
+    (next) => (args) => {
+      const input: object = args.input;
+      if (!('Bucket' in input)) return next(args);
+
+      return next({
+        ...args,
+        input: {
+          ...input,
+          ExpectedBucketOwner: owner,
+          ...('CopySource' in input && { ExpectedSourceBucketOwner: owner }),
+        } as typeof args.input,
+      });
+    },
+    { step: 'initialize', name: 's3FerryBucketOwner' },
+  );
 }
