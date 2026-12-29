@@ -1,6 +1,27 @@
 # Migrating from 2.x to 3.0
 
-3.0 is not released yet. This guide grows with each breaking change.
+3.0 changes what is deleted, what is uploaded and who can read it. Most projects only need the checklist below. The sections after it explain each change.
+
+## Checklist
+
+Before you update:
+
+1. Use Node.js 24 or later, also in CI.
+2. In scripts and CI, replace `sls s3ferry bucket -b <name>` with `sls s3ferry -b <name>`.
+3. If a `bucketPrefix` has no `/` at the end, read [its section](#bucketprefix-is-always-a-folder). The files move to a folder.
+4. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public.
+5. Look for `ACL` in `params`. It was ignored, and now it is applied.
+6. If your site needs `.env*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` or `.DS_Store` files, allow them with `exclude`. They are no longer uploaded.
+7. If your build creates links to other folders, add those folders to `allowedLinkTargets`.
+8. If a `params` pattern has no slash, check that it can match in every folder.
+9. If you use `sls offline start`, set `endpoint`.
+10. If you use `sls remove` with `deleteRemoved: false`, empty the bucket first. The files are kept, and CloudFormation can't remove a bucket that has files.
+11. If your deploy role has restricted permissions, compare it with the [list in the README](README.md#iam-permissions). `s3:GetObject` is now used in every deploy.
+
+In the first deploy with 3.0:
+
+- Try it in a test stage first, and read the warnings. They list excluded files that are already in the bucket, such as secrets, and `params` patterns that match nothing. Local files that were left out by `exclude` are not listed.
+- It takes longer once, because the files that have options from `acl`, `params` or `defaultContentType` are updated.
 
 ## Requirements
 
@@ -26,7 +47,7 @@ Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
 ## `enabled: false` turns everything off
 
-A disabled entry no longer updates metadata or bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack.
+A disabled entry no longer updates bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack.
 
 ## `preCommand`
 
@@ -48,7 +69,7 @@ With `deleteRemoved: false`, unreadable files are logged and the others are uplo
 
 `.env`, `.env.*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` and `.DS_Store` are left out. To publish one of them, allow it with `exclude: ['!.env.example']`.
 
-Copies that are already in the bucket stay there, and the plugin warns about them. **Check that warning:** if a secret was published, delete the object and replace the secret.
+Copies that are already in the bucket stay there when you deploy, and the plugin warns about them. `sls remove` deletes them. **Check that warning:** if a secret was published, delete the object and replace the secret. Setting `acl: private` does not change these copies, so a public one stays public until you delete it.
 
 ## Symbolic links are followed
 
@@ -67,7 +88,7 @@ It used to delete the files of every entry. If the bucket belongs to the stack, 
 ## Errors that were hidden
 
 - Sync fails when S3 refuses to delete a file. Before, it reported success.
-- `--bucket` with a name that is not in the configuration fails. Before, it did nothing and reported success.
+- `--bucket` with a name that is not in the configuration fails. Before 2.0.4, it did nothing and reported success.
 - When an entry fails, the others finish first, including their metadata and tags, and every failure is reported.
 
 ## `acl` is only sent when you set it
@@ -81,14 +102,14 @@ The default `private` is gone. S3 already makes files private, and refuses most 
 - `ContentType`, `Metadata` and `ACL` set here are used. Before, the plugin replaced them. **Check your `ACL` values:** one that was ignored, such as `public-read`, now makes files public.
 - When several patterns match a file, their options are merged. The metadata step used to keep only the last one.
 - An item with several patterns applies each one. Before, every option went to the first pattern.
-- `params` with the wrong format, option names with the wrong case, such as `acl`, and `OnlyForStage` without a value are errors.
+- `params` with the wrong format, option names that start in lower case, such as `acl`, and `OnlyForStage` without a value are errors.
 - Patterns that match no file are reported.
 
 ## Options are updated only when they change
 
-Files with `params` used to be copied on every deploy, and changes to `acl` did not reach files whose content was the same. Now each file is updated once, when its options change.
+Files with `params` used to be copied on every deploy, and changes to `acl` did not reach the other files when their content was the same. Now each file is updated once, when its options change.
 
-- In the first deploy, files with `acl`, `params` or `defaultContentType` are updated once.
+- In the first deploy, files with options from `acl` or `params` are updated once. With `defaultContentType`, so are the files with an unknown extension.
 - 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix the ones that are in `localDir` in one deploy. Archived files (Glacier) keep their ACL until you restore them and sync again, so sync right after the restore.
 - `s3:GetObject` is now used for every unchanged file. Without it, files are uploaded again on every deploy, with a warning.
 - Files with spaces or accents in their names are now updated. Before, this step failed or created a second file with an encoded name.
@@ -104,7 +125,7 @@ Without `--stage`, it now uses `provider.stage` or the default, `dev`. Before, t
 | `sls s3ferry bucket -b <name>` | `sls s3ferry -b <name>` |
 | `s3ferry:sync`, `s3ferry:metadata`, `s3ferry:tags` | `sls s3ferry sync`, `sls s3ferry metadata`, `sls s3ferry tags` |
 
-`-b` was ignored in 2.x, and the command synced every bucket. Now it works, and an empty `--bucket` is an error.
+`-b` was ignored before 2.0.4, and the command synced every bucket. An empty `--bucket` is an error. In `sls s3ferry` and `sls s3ferry sync`, `--bucket` now also runs the `preCommand` of the other entries, because one build can fill several directories.
 
 If another plugin uses the events of `sls s3ferry`, note that this command now only has the `s3ferry:sync` event, which also updates the metadata and the tags.
 

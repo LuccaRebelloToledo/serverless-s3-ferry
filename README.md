@@ -8,7 +8,7 @@
 
 A Serverless Framework plugin that syncs local directories to Amazon S3 buckets using AWS SDK v3. ⚡
 
-Built on AWS SDK v3 and actively maintained, it is a drop-in replacement for the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync) plugin.
+Built on AWS SDK v3 and actively maintained, it replaces the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync) plugin.
 
 ## Background
 
@@ -24,7 +24,8 @@ This implementation does not reuse any code from the original project.
 - Sync local directories to S3 buckets on deploy and remove
 - **High Performance**: Concurrent uploads and multipart support for large files (> 5GB)
 - **Resilient**: Built-in adaptive retry strategy for handling throttling and network issues
-- Per-file cache control and content type configuration via glob patterns
+- **Careful with your files**: Stops before deleting when the local build is empty or incomplete, and leaves out files that often hold secrets
+- Per-file cache control, content type, metadata and ACL via glob patterns
 - Bucket tagging support (appends to existing tags)
 - Resolve bucket names from CloudFormation stack outputs
 - Conditional sync rules with the `enabled` flag
@@ -64,6 +65,8 @@ plugins:
 | ------------------- | -------------------- | ---------- |
 | >= v3.0.0           | v4.x                 | >= 24.0.0  |
 | v2.x                | v4.x                 | >= 22.12.0 |
+
+Coming from 2.x? Read the [migration guide](MIGRATION.md) before you update. 2.x receives critical fixes until 2027-04-30.
 
 ## Configuration
 
@@ -145,7 +148,7 @@ resources:
 | `enabled` | boolean | `true` | Disable this sync rule when `false` |
 | `preCommand` | string | — | Shell command to run before sync, in the service directory. All commands run before any file is listed or uploaded. Different commands can't build the same `localDir` or one inside another |
 | `preCommandTimeout` | number | `600` | Seconds after which the sync stops waiting for `preCommand` and fails |
-| `multipartThreshold` | number | `104857600` | File size in bytes above which streaming multipart upload is used (100 MB). Set to `0` to always use multipart. Must be >= 0 |
+| `multipartThreshold` | number | `104857600` | File size in bytes above which files are read from disk in parts, instead of being loaded into memory (100 MB). Must be >= 0 |
 | `partSize` | number | `16777216` | Size of each part in bytes for multipart upload (16 MB). Min: 5 MiB, Max: 5 GiB |
 | `queueSize` | number | `4` | Number of concurrent part uploads per file. Min: 1 |
 | `abortIncompleteMultipartUploadDays` | number | — | Adds a lifecycle rule to the bucket that deletes incomplete multipart uploads after this number of days. Min: 1. See [Multipart uploads](#multipart-uploads) |
@@ -158,7 +161,7 @@ These are set directly on the `s3Ferry` object (instead of using the array short
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `endpoint` | string | — | URL of a local S3 server. Only used offline. See [Offline usage](#offline-usage) |
-| `noSync` | boolean | `false` | Disable auto-sync on deploy/remove. The hooks in `hooks` still sync |
+| `noSync` | boolean | `false` | Disable auto-sync on deploy, remove and offline start. The hooks in `hooks` still sync |
 | `hooks` | string[] | — | Additional lifecycle hooks to trigger sync |
 | `buckets` | array | — | Bucket config list (required when using global options) |
 
@@ -202,7 +205,7 @@ Sync on demand, without a deploy.
 | `sls s3ferry metadata` | Updates only the options (ACL, Cache-Control, etc.) of files that are already in the bucket |
 | `sls s3ferry tags` | Updates only the bucket tags |
 
-All of them accept `--bucket` (`-b`) to use only the entries of one bucket. Every `preCommand` still runs, because one build can fill several directories:
+All of them accept `--bucket` (`-b`) to use only the entries of one bucket. `sls s3ferry` and `sls s3ferry sync` still run every `preCommand`, because one build can fill several directories. `metadata` and `tags` run none.
 
 ```sh
 sls s3ferry metadata -b my-static-site-assets
@@ -270,7 +273,7 @@ custom:
 
 ### Multipart uploads
 
-Files larger than `multipartThreshold` (default 100 MB) are automatically uploaded using S3 multipart upload via `@aws-sdk/lib-storage`. This enables:
+Files larger than `partSize` (default 16 MB) are uploaded in parts by `@aws-sdk/lib-storage`. Files larger than `multipartThreshold` (default 100 MB) are also read from disk in parts. This enables:
 
 - Uploading files larger than 5 GB (S3's single-part limit)
 - Memory-efficient streaming for large files
@@ -284,7 +287,7 @@ custom:
   s3Ferry:
     - bucketName: my-bucket
       localDir: dist/
-      multipartThreshold: 104857600 # 100 MB - use multipart for files above this size
+      multipartThreshold: 104857600 # 100 MB - don't load files above this size into memory
       partSize: 67108864 # 64 MB per part (recommended for files > 1 GB)
       queueSize: 4 # concurrent part uploads per file
       abortIncompleteMultipartUploadDays: 7 # optional, deletes the parts of interrupted uploads
@@ -296,7 +299,7 @@ Setting `multipartThreshold: 0` forces all files to use the streaming upload pat
 
 #### S3 multipart upload limits
 
-These limits are [enforced by Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html) and validated by the plugin at configuration time:
+These limits are [enforced by Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html). The plugin checks the part size when it reads the configuration, and the others when it uploads:
 
 | Limit | Value |
 |-------|-------|
@@ -320,7 +323,7 @@ The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowe
 
 A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that match in any folder, such as `*.pem`, `private/` or `**/private/*`. A pattern with a fixed path, such as `/ui/private/`, only describes `localDir`. The comparison starts inside the allowed folder, so its own name never matches.
 
-Excluded files that are already in the bucket are not deleted. The plugin warns about them, so you can delete them yourself.
+A sync never deletes excluded files that are already in the bucket. It warns about them, so you can delete them yourself. `sls remove` deletes them with the rest of the folder, unless `deleteRemoved` is `false`.
 
 ### Several entries in one bucket
 
@@ -366,7 +369,7 @@ params:
         team: web
 ```
 
-- A pattern without a slash matches in any folder. With a slash, it starts at `localDir`.
+- A pattern without a slash matches in any folder. With a slash at the start or in the middle, it starts at `localDir`.
 - A slash at the end, as in `private/`, matches everything in the folder.
 - When several patterns match a file, their options are merged and the last one wins.
 - These options win over `acl`, `defaultContentType` and the detected content type.
