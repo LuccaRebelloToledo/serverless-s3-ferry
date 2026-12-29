@@ -384,17 +384,9 @@ export class S3FerryCore {
     allBuckets: ResolvedBucket[],
     cache: LocalFilesCache,
   ): Promise<void> {
-    // With --bucket, another entry can have the preCommand that builds the files
-    const builds = allBuckets.filter((build) =>
-      buckets.some(({ config }) =>
-        isSameOrNested(
-          this.getLocalDir(build.config),
-          this.getLocalDir(config),
-        ),
-      ),
-    );
-    this.rejectConflictingBuilds(builds);
-    for (const { config } of builds) {
+    // Also with --bucket, because one build can fill several directories
+    this.rejectConflictingBuilds(allBuckets);
+    for (const { config } of allBuckets) {
       if (config.preCommand) this.runPreCommand(config, config.preCommand);
     }
 

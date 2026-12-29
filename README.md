@@ -202,7 +202,7 @@ Sync on demand, without a deploy.
 | `sls s3ferry metadata` | Updates only the options (ACL, Cache-Control, etc.) of files that are already in the bucket |
 | `sls s3ferry tags` | Updates only the bucket tags |
 
-All of them accept `--bucket` (`-b`) to use only the entries of one bucket. If another entry has the `preCommand` that builds the same `localDir`, it runs too:
+All of them accept `--bucket` (`-b`) to use only the entries of one bucket. Every `preCommand` still runs, because one build can fill several directories:
 
 ```sh
 sls s3ferry metadata -b my-static-site-assets

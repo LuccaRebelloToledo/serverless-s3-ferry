@@ -448,8 +448,9 @@ describe('S3FerryCore', () => {
       ).toHaveLength(0);
     });
 
-    // Without them, old files are uploaded and new ones deleted
-    it('runs the builds of other entries that --bucket needs', async () => {
+    // A build can fill several folders. Without it, old files are uploaded and
+    // new ones deleted
+    it('runs every build with --bucket, but changes only that bucket', async () => {
       const build = (file: string) =>
         `mkdir -p "$(dirname "${tmpDir}/${file}")" && echo new > "${tmpDir}/${file}"`;
       const logging = mockLogging();
@@ -479,7 +480,7 @@ describe('S3FerryCore', () => {
       expect(puts.map(({ Bucket, Key }) => `${Bucket}/${Key}`)).toEqual([
         `${TEST_BUCKET}/a.js`,
       ]);
-      expect(fs.existsSync(path.join(tmpDir, 'c'))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, 'c', 'c.js'))).toBe(true);
     });
 
     it('calls S3 for no bucket when a later preCommand fails', async () => {
