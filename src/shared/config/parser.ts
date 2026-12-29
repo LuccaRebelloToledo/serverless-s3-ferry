@@ -2,6 +2,7 @@ import { ObjectCannedACL } from '@aws-sdk/client-s3';
 import {
   type BucketSyncConfig,
   ConfigValidationError,
+  DEFAULT_PRE_COMMAND_TIMEOUT,
   MAX_PART_SIZE,
   MIN_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS,
   MIN_PART_SIZE,
@@ -11,19 +12,61 @@ import {
   type RawBucketConfig,
   type RawS3FerryConfig,
   type S3Params,
-  TRUE_STRING,
 } from '@shared';
 
+type RawConfig = RawS3FerryConfig | RawBucketConfig[] | undefined;
+
+// Serverless passes `--param` and `${env:}` values as strings, and the string
+// 'false' is truthy
+function parseBoolean(
+  name: string,
+  value: unknown,
+  defaultValue: boolean,
+): boolean {
+  if (value == null) return defaultValue;
+
+  const text = String(value).toLowerCase();
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  throw new ConfigValidationError(
+    `Invalid custom.s3Ferry: ${name} must be true or false`,
+  );
+}
+
+// 'assets' would also match 'assets-old/' in S3, so a prefix is always a folder
+function parsePrefix(value: unknown): string {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string') {
+    throw new ConfigValidationError(
+      'Invalid custom.s3Ferry: bucketPrefix must be text. Put it in quotes',
+    );
+  }
+
+  const folder = value.endsWith('/') ? value : `${value}/`;
+  // Usually an empty variable, as in `uploads/${param:tenant, ''}/`. Ignoring it
+  // would sync, and delete, in the parent folder or the whole bucket
+  if (folder.startsWith('/') || folder.includes('//')) {
+    throw new ConfigValidationError(
+      `Invalid custom.s3Ferry: bucketPrefix '${value}' has an empty folder name. Check for an empty variable. Without a prefix, the whole bucket is synced and removed files are deleted from all of it`,
+    );
+  }
+  return folder;
+}
+
 export function getBucketConfigs(
-  rawConfig: RawS3FerryConfig | RawBucketConfig[],
+  rawConfig: RawConfig,
 ): RawBucketConfig[] | null {
   if (Array.isArray(rawConfig)) {
     return rawConfig;
   }
-  if (rawConfig.buckets && Array.isArray(rawConfig.buckets)) {
+  if (Array.isArray(rawConfig?.buckets)) {
     return rawConfig.buckets;
   }
   return null;
+}
+
+export function isBucketEnabled(raw: RawBucketConfig): boolean {
+  return parseBoolean('enabled', raw.enabled, true);
 }
 
 export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
@@ -96,16 +139,25 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     }
   }
 
+  const preCommandTimeout =
+    raw.preCommandTimeout ?? DEFAULT_PRE_COMMAND_TIMEOUT;
+  if (!Number.isInteger(preCommandTimeout) || preCommandTimeout < 1) {
+    throw new ConfigValidationError(
+      'Invalid custom.s3Ferry: preCommandTimeout must be a whole number of seconds, at least 1',
+    );
+  }
+
   return {
     bucketName: raw.bucketName,
     bucketNameKey: raw.bucketNameKey,
     localDir: raw.localDir,
-    bucketPrefix: raw.bucketPrefix ?? '',
+    bucketPrefix: parsePrefix(raw.bucketPrefix),
     acl: raw.acl ?? ObjectCannedACL.private,
-    enabled: raw.enabled ?? true,
-    deleteRemoved: raw.deleteRemoved ?? true,
+    enabled: isBucketEnabled(raw),
+    deleteRemoved: parseBoolean('deleteRemoved', raw.deleteRemoved, true),
     defaultContentType: raw.defaultContentType,
     preCommand: raw.preCommand,
+    preCommandTimeout,
     params: raw.params ?? [],
     bucketTags: raw.bucketTags,
     multipartThreshold: raw.multipartThreshold,
@@ -137,7 +189,7 @@ export function buildParamMatchers(params: ParamEntry[]): ParamMatcher[] {
 }
 
 interface GetNoSyncOptions {
-  rawConfig: RawS3FerryConfig | RawBucketConfig[];
+  rawConfig: RawConfig;
   optionNoSync?: boolean;
 }
 
@@ -149,24 +201,19 @@ export function getNoSync(options: GetNoSyncOptions): boolean {
   if (Array.isArray(rawConfig)) {
     return false;
   }
-  const noSync = rawConfig.noSync ?? false;
-  return String(noSync).toUpperCase() === TRUE_STRING;
+  return parseBoolean('noSync', rawConfig?.noSync, false);
 }
 
-export function getEndpoint(
-  rawConfig: RawS3FerryConfig | RawBucketConfig[],
-): string | null {
+export function getEndpoint(rawConfig: RawConfig): string | null {
   if (Array.isArray(rawConfig)) {
     return null;
   }
-  return typeof rawConfig.endpoint === 'string' ? rawConfig.endpoint : null;
+  return typeof rawConfig?.endpoint === 'string' ? rawConfig.endpoint : null;
 }
 
-export function getCustomHooks(
-  rawConfig: RawS3FerryConfig | RawBucketConfig[],
-): string[] {
+export function getCustomHooks(rawConfig: RawConfig): string[] {
   if (Array.isArray(rawConfig)) {
     return [];
   }
-  return Array.isArray(rawConfig.hooks) ? rawConfig.hooks : [];
+  return Array.isArray(rawConfig?.hooks) ? rawConfig.hooks : [];
 }
