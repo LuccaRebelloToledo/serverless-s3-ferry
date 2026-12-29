@@ -13,6 +13,8 @@ import {
   TRUE_STRING,
 } from '@shared';
 
+const COMMAND_NAME = 's3ferry';
+
 // Not typed in @types/serverless. Set after the plugins are created
 type WithProcessedInput = Serverless & {
   processedInput?: { commands: string[] };
@@ -36,13 +38,25 @@ class ServerlessS3Ferry implements Plugin {
     const servicePath = serverless.service.serverless.config.servicePath;
     const offline = String(options.offline).toUpperCase() === TRUE_STRING;
 
+    const getCommandName = () =>
+      (serverless as WithProcessedInput).processedInput?.commands[0];
+
     this.core = new S3FerryCore({
       provider: serverless.getProvider(PROVIDER_NAME) as AwsProviderExtended,
       rawConfig,
       servicePath,
       log: logging.log,
       progress: logging.progress,
-      cliOptions: options,
+      cliOptions: {
+        get stage() {
+          return options.stage;
+        },
+        // Serverless v4 has its own --bucket for deploy and remove
+        get bucket() {
+          const command = getCommandName() ?? COMMAND_NAME;
+          return command === COMMAND_NAME ? options.bucket : undefined;
+        },
+      },
       offline,
     });
 
@@ -123,8 +137,7 @@ class ServerlessS3Ferry implements Plugin {
     const runCustomHook = async () => {
       if (options.nos3ferry) return;
       // This hook can replace, or run before, the one that calls setOffline
-      const { processedInput } = serverless as WithProcessedInput;
-      if (processedInput?.commands[0] === 'offline') {
+      if (getCommandName() === 'offline') {
         this.core.setOffline();
       }
       await this.core.performFullSync();

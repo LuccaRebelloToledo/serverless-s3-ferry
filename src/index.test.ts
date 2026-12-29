@@ -1095,6 +1095,32 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
+  // Serverless v4 has its own --bucket for deploy and remove
+  describe('--bucket of other commands', () => {
+    it.each(['', 'artifacts'])(
+      'is ignored in sls deploy: %j',
+      async (bucket) => {
+        fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+        s3Mock.on(PutObjectCommand).resolves({});
+        const serverless = mockServerless(
+          [{ bucketName: TEST_BUCKET, localDir: '.' }],
+          tmpDir,
+        );
+        const plugin = new ServerlessS3Ferry(
+          serverless,
+          { bucket } as S3FerryOptions,
+          mockLogging(),
+        );
+        Object.assign(serverless, { processedInput: { commands: ['deploy'] } });
+
+        await plugin.hooks['after:deploy:deploy']();
+
+        expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(1);
+      },
+    );
+  });
+
   describe('custom hook callback', () => {
     it('executes full sync when custom hook is invoked', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');

@@ -448,6 +448,40 @@ describe('S3FerryCore', () => {
       ).toHaveLength(0);
     });
 
+    // Without them, old files are uploaded and new ones deleted
+    it('runs the builds of other entries that --bucket needs', async () => {
+      const build = (file: string) =>
+        `mkdir -p "$(dirname "${tmpDir}/${file}")" && echo new > "${tmpDir}/${file}"`;
+      const logging = mockLogging();
+      const core = new S3FerryCore({
+        provider: mockProvider() as unknown as AwsProviderExtended,
+        rawConfig: [
+          { bucketName: 'a', localDir: 'dist', preCommand: build('dist/a.js') },
+          {
+            bucketName: 'b',
+            localDir: 'dist/sub',
+            deleteRemoved: false,
+          },
+          { bucketName: 'c', localDir: 'c', preCommand: build('c/c.js') },
+          { bucketName: TEST_BUCKET, localDir: 'dist' },
+        ],
+        servicePath: tmpDir,
+        log: logging.log,
+        progress: logging.progress,
+        cliOptions: { bucket: TEST_BUCKET },
+      });
+
+      await core.sync();
+
+      const puts = s3Mock
+        .commandCalls(PutObjectCommand)
+        .map((call) => call.args[0].input);
+      expect(puts.map(({ Bucket, Key }) => `${Bucket}/${Key}`)).toEqual([
+        `${TEST_BUCKET}/a.js`,
+      ]);
+      expect(fs.existsSync(path.join(tmpDir, 'c'))).toBe(false);
+    });
+
     it('calls S3 for no bucket when a later preCommand fails', async () => {
       const core = createCore([
         {

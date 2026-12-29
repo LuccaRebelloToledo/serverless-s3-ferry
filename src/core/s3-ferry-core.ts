@@ -133,7 +133,8 @@ export class S3FerryCore {
     const localFilesCache: LocalFilesCache = new Map();
 
     return this.forEachBucket({
-      prepare: (buckets) => this.prepareLocalFiles(buckets, localFilesCache),
+      prepare: (buckets, allBuckets) =>
+        this.prepareLocalFiles(buckets, allBuckets, localFilesCache),
       taskMessage: 'Syncing directories to S3 buckets',
       run,
       invokedAsCommand,
@@ -380,10 +381,20 @@ export class S3FerryCore {
   // and a list that is not complete must stop the sync.
   private async prepareLocalFiles(
     buckets: ResolvedBucket[],
+    allBuckets: ResolvedBucket[],
     cache: LocalFilesCache,
   ): Promise<void> {
-    this.rejectConflictingBuilds(buckets);
-    for (const { config } of buckets) {
+    // With --bucket, another entry can have the preCommand that builds the files
+    const builds = allBuckets.filter((build) =>
+      buckets.some(({ config }) =>
+        isSameOrNested(
+          this.getLocalDir(build.config),
+          this.getLocalDir(config),
+        ),
+      ),
+    );
+    this.rejectConflictingBuilds(builds);
+    for (const { config } of builds) {
       if (config.preCommand) this.runPreCommand(config, config.preCommand);
     }
 
@@ -505,7 +516,10 @@ export class S3FerryCore {
   }
 
   private async forEachBucket(options: {
-    prepare?: (buckets: ResolvedBucket[]) => Promise<void>;
+    prepare?: (
+      buckets: ResolvedBucket[],
+      allBuckets: ResolvedBucket[],
+    ) => Promise<void>;
     taskMessage: string;
     nullMessage?: string;
     nullLog?: (message: string) => void;
@@ -547,7 +561,7 @@ export class S3FerryCore {
     const taskProgress = this.progress.create({ message: taskMessage });
 
     try {
-      await prepare?.(filteredBuckets);
+      await prepare?.(filteredBuckets, resolvedBuckets);
       // Waits for every entry, so nothing keeps changing a bucket after an error
       const failures: Failures = run?.failures ?? new Map();
       await Promise.all(
