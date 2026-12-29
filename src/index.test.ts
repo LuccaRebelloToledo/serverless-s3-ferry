@@ -1210,7 +1210,9 @@ describe('ServerlessS3Ferry', () => {
       ['true', 0],
       ['TRUE', 0],
       ['1', 0],
+      ['yes', 0],
       ['false', 1],
+      ['FALSE', 1],
       ['0', 1],
       ['', 1],
     ])(

@@ -112,7 +112,7 @@ If another plugin uses the events of `sls s3ferry`, note that this command now o
 
 ## Offline needs an `endpoint`
 
-Without `endpoint`, `sls offline start` used to sync with the real bucket. Now it does nothing and shows a warning. The `IS_OFFLINE` variable only counts when it is `true` or `1`. Before, `false` counted too. When you are not offline, `endpoint` is still ignored, but now with a warning.
+Without `endpoint`, `sls offline start` used to sync with the real bucket. Now it does nothing and shows a warning. `IS_OFFLINE=false` and `IS_OFFLINE=0` no longer turn the offline mode on. When you are not offline, `endpoint` is still ignored, but now with a warning.
 
 ## The lifecycle rule is optional
 

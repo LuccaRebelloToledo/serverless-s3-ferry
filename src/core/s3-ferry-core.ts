@@ -585,8 +585,9 @@ export class S3FerryCore {
     return bucket;
   }
 
+  // Other values count as offline, because a mistake there changes nothing
   private isOffline(): boolean {
-    return this.offline || /^(true|1)$/i.test(env[IS_OFFLINE_ENV] ?? '');
+    return this.offline || !/^(false|0)?$/i.test(env[IS_OFFLINE_ENV] ?? '');
   }
 
   // Also knows the stage of serverless.yml, and the default one
