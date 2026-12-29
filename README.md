@@ -171,7 +171,7 @@ To use this plugin, your AWS credentials must have the following permissions:
 
 ### S3 Permissions
 - `s3:PutObject` (also covers multipart upload operations: create, upload part, complete)
-- `s3:GetObject` (to check and update the options of files that did not change)
+- `s3:GetObject` (to compare files, and to check and update their options)
 - `s3:PutObjectAcl` (if `acl` or `ACL` is used)
 - `s3:GetObjectTagging` and `s3:PutObjectTagging` (if the files have tags)
 - `s3:ListBucket`
@@ -339,7 +339,7 @@ Each entry manages only its own folder:
 
 The first entry does not delete, update or upload anything under `docs/`. If `site/docs` exists, the plugin warns that it was not uploaded. The folder of a disabled entry is not deleted either, unless an enabled entry has the same folder. With `bucketNameKey`, this needs the `cloudformation:DescribeStacks` permission, and the key must still be in the outputs of the stack.
 
-Two entries can have the same folder only if both have `deleteRemoved: false`.
+Two entries can have the same folder only if both have `deleteRemoved: false`. Don't upload the same file from both with different options, because each deploy would switch between them.
 
 ### Symbolic links
 
@@ -370,11 +370,12 @@ params:
 ```
 
 - A pattern without a slash matches in any folder. With a slash at the start or in the middle, it starts at `localDir`.
-- A slash at the end, as in `private/`, matches everything in the folder.
+- A slash at the end, as in `private/`, matches everything in the folder. `private/*` does not include its subfolders, unlike in `exclude`.
+- For files reached through a link, the pattern is compared with the path in `localDir`, not with the real one.
 - When several patterns match a file, their options are merged and the last one wins.
 - These options win over `acl`, `defaultContentType` and the detected content type.
 
-The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` or `StorageClass` keeps what the objects already have.
+The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each file that is already in the bucket. Removing `Tagging` or `StorageClass` keeps what the objects already have.
 
 Only files in `localDir` are updated. With `deleteRemoved: false`, older files in the bucket keep their options, including a public ACL. S3 can't copy archived files, so they keep their options until you restore them, and the plugin warns about them. Files larger than 5 GiB are uploaded again, which removes tags that are not in `Tagging`.
 
@@ -398,7 +399,7 @@ params:
       OnlyForStage: production
 ```
 
-If the file of another stage is already in the bucket, the plugin keeps it and warns about it.
+If the file of another stage is already in the bucket, a deploy keeps it and warns about it, even when `localDir` does not have it. `sls remove` deletes it.
 
 > **Note:** `OnlyForStage` is a special parameter handled by the plugin and is not sent to S3 as an object property.
 

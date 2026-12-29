@@ -9,10 +9,14 @@ interface Rule {
   onlyDirectories: boolean;
 }
 
+// Git ignores patterns that start with `./`. Here that would publish the files
+const normalizeRoot = (pattern: string) => pattern.replace(/^(!?)\.\//, '$1/');
+
 // Same rules as .gitignore: the last matching pattern wins, `!` allows a path
 // again unless its directory is left out, a pattern without a slash matches at
 // any depth, and a trailing slash matches only directories
-function parseRule(pattern: string, ignoreCase: boolean): Rule {
+function parseRule(rawPattern: string, ignoreCase: boolean): Rule {
+  const pattern = normalizeRoot(rawPattern);
   const allows = pattern.startsWith('!');
   const onlyDirectories = pattern.endsWith('/');
   // The same accented name can be stored in two forms, NFC and NFD
@@ -94,6 +98,8 @@ export function createOutsideExcludeMatcher(
 ): ExcludeMatcher {
   // Patterns that match in any folder start with `**` or have no folder path
   return createExcludeMatcher(
-    patterns.filter((pattern) => /^!?(\/?\*\*(\/|$)|[^/]+\/?$)/.test(pattern)),
+    patterns.filter((pattern) =>
+      /^!?(\/?\*\*(\/|$)|[^/]+\/?$)/.test(normalizeRoot(pattern)),
+    ),
   );
 }

@@ -509,6 +509,34 @@ describe('compiled plugin against a local S3 server', () => {
     });
   });
 
+  it('keeps the tags and lifecycle rules of every entry in a bucket', async () => {
+    const names = ['a', 'b', 'c'];
+    for (const name of names) write(`${name}/index.html`);
+
+    await deploy(
+      names.map((name) => ({
+        bucketName: BUCKET,
+        localDir: name,
+        bucketPrefix: name,
+        bucketTags: { [name]: 'yes' },
+        abortIncompleteMultipartUploadDays: 7,
+      })),
+    );
+
+    const { TagSet } = await s3.send(
+      new GetBucketTaggingCommand({ Bucket: BUCKET }),
+    );
+    expect(TagSet?.map(({ Key }) => Key).sort()).toEqual(names);
+    const { Rules } = await s3.send(
+      new GetBucketLifecycleConfigurationCommand({ Bucket: BUCKET }),
+    );
+    expect(Rules?.map((rule) => rule.Filter?.Prefix).sort()).toEqual([
+      'a/',
+      'b/',
+      'c/',
+    ]);
+  });
+
   it('finds the bucket name in the stack outputs', async () => {
     write('dist/index.html');
     await new CloudFormationClient().send(

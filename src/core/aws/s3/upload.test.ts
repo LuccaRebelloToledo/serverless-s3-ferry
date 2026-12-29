@@ -995,7 +995,8 @@ describe('uploadDirectory', () => {
       expect(puts()).toEqual([]);
     });
 
-    it('uploads again, with one warning, when the metadata cannot be read', async () => {
+    // A new upload would delete their tags and change their storage class
+    it('keeps unchanged files, with one warning, when the metadata cannot be read', async () => {
       fs.writeFileSync(path.join(tmpDir, 'b.html'), content);
       s3Mock.on(ListObjectsV2Command).resolves({
         Contents: ['a.html', 'b.html'].map((Key) => ({
@@ -1006,14 +1007,50 @@ describe('uploadDirectory', () => {
       s3Mock.on(HeadObjectCommand).rejects(new Error('Forbidden'));
       const log = { error: vi.fn(), warning: vi.fn() };
 
-      await sync({ log });
+      await sync({ log, params: NO_CACHE });
 
-      expect(puts()).toHaveLength(2);
+      expect(puts()).toEqual([]);
+      expect(copies()).toEqual([]);
       expect(log.warning).toHaveBeenCalledTimes(1);
       expect(log.warning).toHaveBeenCalledWith(
-        expect.stringMatching(/2 files.*s3:GetObject.*a\.html/),
+        expect.stringMatching(/options of 2 files.*s3:GetObject.*a\.html/),
       );
     });
+
+    it('uploads again, with a warning, when the content cannot be compared', async () => {
+      setRemote('"multipart-2"');
+      s3Mock.on(HeadObjectCommand).rejects(new Error('Forbidden'));
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({ log });
+
+      expect(puts()).toHaveLength(1);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/Uploaded 1 files.*s3:GetObject.*a\.html/),
+      );
+    });
+
+    // Their ETag is not the MD5 of the content
+    it.each([
+      ['aws:kms', md5Etag(content), 0],
+      ['aws:kms:dsse', md5Etag(content), 0],
+      ['aws:kms', md5Etag('old'), 1],
+      // Here the ETag can be trusted, and it says that the content changed
+      ['AES256', md5Etag(content), 1],
+    ] as const)(
+      'compares the stored hash with %s encryption (%s): %i uploads',
+      async (ServerSideEncryption, md5, uploads) => {
+        setRemote('"0123456789abcdef0123456789abcdef"');
+        s3Mock.on(HeadObjectCommand).resolves({
+          ServerSideEncryption,
+          Metadata: { 'content-md5': md5 },
+        });
+
+        await sync();
+
+        expect(puts()).toHaveLength(uploads);
+      },
+    );
 
     it('uploads files that are too large to copy', async () => {
       setRemote();
@@ -1064,6 +1101,32 @@ describe('uploadDirectory', () => {
       expect(log.warning).toHaveBeenCalledTimes(1);
       expect(log.warning).toHaveBeenCalledWith(
         expect.stringMatching(/match no file.*private/),
+      );
+    });
+
+    it('does not delete a file of another stage that this build lacks', async () => {
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      s3Mock.on(ListObjectsV2Command).resolves({
+        Contents: ['config.prod.json', 'old.js'].map((Key) => ({
+          Key,
+          ETag: '"old"',
+        })),
+      });
+      const log = { error: vi.fn(), warning: vi.fn() };
+
+      await sync({
+        log,
+        stage: 'dev',
+        params: [{ glob: '*.prod.json', params: { OnlyForStage: 'prod' } }],
+      });
+
+      expect(
+        s3Mock
+          .commandCalls(DeleteObjectsCommand)
+          .flatMap((call) => call.args[0].input.Delete?.Objects),
+      ).toEqual([{ Key: 'old.js' }]);
+      expect(log.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/another stage.*config\.prod\.json/),
       );
     });
 

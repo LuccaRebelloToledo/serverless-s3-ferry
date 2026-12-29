@@ -127,11 +127,6 @@ export async function uploadDirectory(
     filesToProcess.push({ localPath: localFile, s3Key, objectOptions });
   }
 
-  if (otherStageKeys.length > 0) {
-    log?.warning(
-      `Kept ${otherStageKeys.length} remote files in ${bucket} that OnlyForStage reserves for another stage. Delete them yourself if they should not be there: ${summarize(otherStageKeys)}`,
-    );
-  }
   const unusedPatterns = resolver.unusedPatterns();
   if (unusedPatterns.length > 0) {
     log?.warning(
@@ -149,8 +144,14 @@ export async function uploadDirectory(
     if (isExcluded?.(relativePath)) {
       excludedKeys.push(remoteKey);
     } else if (deleteRemoved && !isKept?.(relativePath)) {
-      keysToDelete.push(remoteKey);
+      const isOtherStage = resolver.resolve(relativePath) === null;
+      (isOtherStage ? otherStageKeys : keysToDelete).push(remoteKey);
     }
+  }
+  if (otherStageKeys.length > 0) {
+    log?.warning(
+      `Kept ${otherStageKeys.length} remote files in ${bucket} that OnlyForStage reserves for another stage. Delete them yourself if they should not be there: ${summarize(otherStageKeys)}`,
+    );
   }
   if (excludedKeys.length > 0) {
     // The message only shows the first files
@@ -173,29 +174,39 @@ export async function uploadDirectory(
       `${localDir}: sync with bucket ${bucket} (${percent}%)`,
   });
 
-  const unreadableKeys: string[] = [];
+  const reuploadedKeys: string[] = [];
+  const uncheckedKeys: string[] = [];
   const archivedKeys: string[] = [];
 
-  // Undefined when the object has to be uploaded again
-  async function readUnchangedObject(
+  // Returns the metadata of an object with the same content, 'unchecked' when
+  // only the metadata can't be read, or undefined to upload the file
+  async function findSameObject(
     key: string,
     localMD5: string,
-  ): Promise<HeadObjectCommandOutput | undefined> {
-    const etag = remoteByKey.get(key)?.ETag;
-    const isSameContent = etag === localMD5;
-    // The ETag of a multipart upload is not the MD5 of the file
-    if (!isSameContent && !etag?.includes('-')) return undefined;
+  ): Promise<HeadObjectCommandOutput | 'unchecked' | undefined> {
+    const remote = remoteByKey.get(key);
+    if (!remote) return undefined;
+    const hasSameETag = remote.ETag === localMD5;
 
     try {
       const head = await s3Client.send(
         new HeadObjectCommand({ Bucket: bucket, Key: key }),
       );
-      return isSameContent ||
-        head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5
-        ? head
-        : undefined;
+      // The ETag is not the MD5 of the content in these cases
+      const usesOtherETag =
+        remote.ETag?.includes('-') ||
+        head.ServerSideEncryption?.startsWith('aws:kms');
+      const hasSameHash =
+        usesOtherETag &&
+        head.Metadata?.[S3_CONTENT_MD5_METADATA_KEY] === localMD5;
+      return hasSameETag || hasSameHash ? head : undefined;
     } catch {
-      unreadableKeys.push(key);
+      // A new upload would delete the tags of the object
+      if (hasSameETag) {
+        uncheckedKeys.push(key);
+        return 'unchecked';
+      }
+      reuploadedKeys.push(key);
       return undefined;
     }
   }
@@ -267,8 +278,11 @@ export async function uploadDirectory(
         localMD5 = computeBufferMD5(buffer);
       }
 
-      const stored = await readUnchangedObject(entry.s3Key, localMD5);
-      if (stored && (await updateOptions(entry, stored, localMD5))) {
+      const stored = await findSameObject(entry.s3Key, localMD5);
+      if (
+        stored === 'unchecked' ||
+        (stored && (await updateOptions(entry, stored, localMD5)))
+      ) {
         completedOperations++;
         tracker.update(completedOperations, totalOperations);
         return;
@@ -303,9 +317,14 @@ export async function uploadDirectory(
   });
 
   warnArchived(archivedKeys, bucket, log);
-  if (unreadableKeys.length > 0) {
+  if (uncheckedKeys.length > 0) {
     log?.warning(
-      `Uploaded ${unreadableKeys.length} files to ${bucket} again, because their metadata could not be read. Check the s3:GetObject permission: ${summarize(unreadableKeys)}`,
+      `Could not check the options of ${uncheckedKeys.length} files in ${bucket}, such as the ACL, so they were not updated. Check the s3:GetObject permission: ${summarize(uncheckedKeys)}`,
+    );
+  }
+  if (reuploadedKeys.length > 0) {
+    log?.warning(
+      `Uploaded ${reuploadedKeys.length} files to ${bucket} without comparing them, because their metadata could not be read. Check the s3:GetObject permission: ${summarize(reuploadedKeys)}`,
     );
   }
 
