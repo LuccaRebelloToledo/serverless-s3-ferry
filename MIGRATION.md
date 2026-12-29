@@ -96,3 +96,24 @@ Files with `params` used to be copied on every deploy, and changes to `acl` did 
 ## `OnlyForStage` uses the stage of the service
 
 Without `--stage`, it now uses `provider.stage` or the default, `dev`. Before, these files were not uploaded.
+
+## Commands
+
+| 2.x | 3.0 |
+|---|---|
+| `sls s3ferry bucket -b <name>` | `sls s3ferry -b <name>` |
+| `s3ferry:sync`, `s3ferry:metadata`, `s3ferry:tags` | `sls s3ferry sync`, `sls s3ferry metadata`, `sls s3ferry tags` |
+
+`-b` was ignored in 2.x, and the command synced every bucket. Now it works, and an empty `--bucket` is an error.
+
+If another plugin uses the events of `sls s3ferry`, note that this command now only has the `s3ferry:sync` event, which also updates the metadata and the tags.
+
+`--nos3ferry` now also disables the hooks in the `hooks` option.
+
+## Offline needs an `endpoint`
+
+Without `endpoint`, `sls offline start` used to sync with the real bucket. Now it does nothing and shows a warning. `IS_OFFLINE=false` and `IS_OFFLINE=0` no longer turn the offline mode on. When you are not offline, `endpoint` is still ignored, but now with a warning.
+
+## The lifecycle rule is optional
+
+The plugin no longer adds a lifecycle rule to every bucket. To keep it, set `abortIncompleteMultipartUploadDays: 7`. Rules that 2.x added stay in the bucket, with the ID `s3-ferry-abort-incomplete-multipart`. Delete the rule yourself if you don't want it.

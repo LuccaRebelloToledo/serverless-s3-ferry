@@ -18,7 +18,6 @@ import {
   type BucketSyncConfig,
   ConfigValidationError,
   createExcludeMatcher,
-  DEFAULT_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS,
   DEFAULT_MAX_CONCURRENCY,
   type ExcludeMatcher,
   getBucketConfigs,
@@ -34,6 +33,7 @@ import {
   type RawBucketConfig,
   type RawS3FerryConfig,
   S3FerryError,
+  type S3FerryOptions,
   scanLocalFiles,
   summarize,
   type Tag,
@@ -54,8 +54,11 @@ export interface S3FerryCoreOptions {
   servicePath: string;
   log: Plugin.Logging['log'];
   progress: Plugin.Logging['progress'];
-  bucket?: string;
-  stage?: string;
+  /**
+   * Serverless changes this object after it creates the plugins: it turns `-b`
+   * into `bucket`. So it is only read when a command runs.
+   */
+  cliOptions?: Pick<S3FerryOptions, 'bucket' | 'stage'>;
   offline?: boolean;
 }
 
@@ -85,10 +88,11 @@ export class S3FerryCore {
   private readonly servicePath: string;
   private readonly log: Plugin.Logging['log'];
   private readonly progress: Plugin.Logging['progress'];
-  private readonly bucket?: string;
-  private readonly stage?: string;
+  private readonly cliOptions: Pick<S3FerryOptions, 'bucket' | 'stage'>;
   private offline: boolean;
-  private _s3Client: S3Client | null = null;
+  // By expectedBucketOwner
+  private readonly s3Clients = new Map<string | undefined, S3Client>();
+  private hasWarnedEndpoint = false;
 
   constructor(options: S3FerryCoreOptions) {
     this.provider = options.provider;
@@ -96,17 +100,18 @@ export class S3FerryCore {
     this.servicePath = options.servicePath;
     this.log = options.log;
     this.progress = options.progress;
-    this.bucket = options.bucket;
-    this.stage = options.stage;
+    this.cliOptions = options.cliOptions ?? {};
     this.offline = options.offline ?? false;
   }
 
   setOffline(): void {
     this.offline = true;
-    this._s3Client = null;
+    this.s3Clients.clear();
   }
 
-  async performFullSync(): Promise<void> {
+  async performFullSync(invokedAsCommand?: boolean): Promise<void> {
+    if (this.skipsOffline()) return;
+
     const resolvedBuckets = await this.resolveBuckets();
     if (!resolvedBuckets) {
       this.log.error(
@@ -119,8 +124,8 @@ export class S3FerryCore {
       buckets: resolvedBuckets,
       failures: new Map(),
     };
-    await this.sync(undefined, run);
-    await this.syncBucketTags(undefined, run);
+    await this.sync(invokedAsCommand, run);
+    await this.syncBucketTags(invokedAsCommand, run);
     throwFailures(run.failures);
   }
 
@@ -128,10 +133,9 @@ export class S3FerryCore {
     const localFilesCache: LocalFilesCache = new Map();
 
     return this.forEachBucket({
-      prepare: (buckets) => this.prepareLocalFiles(buckets, localFilesCache),
-      taskMessage: this.bucket
-        ? `Syncing directory attached to S3 bucket ${this.bucket}`
-        : 'Syncing directories to S3 buckets',
+      prepare: (buckets, allBuckets) =>
+        this.prepareLocalFiles(buckets, allBuckets, localFilesCache),
+      taskMessage: 'Syncing directories to S3 buckets',
       run,
       invokedAsCommand,
       successMessage: 'Synced files to S3 buckets',
@@ -149,21 +153,17 @@ export class S3FerryCore {
 
           // Apply lifecycle rule before upload so incomplete multipart uploads
           // are cleaned up even if the upload fails partway through
-          const abortDays =
-            config.abortIncompleteMultipartUploadDays ??
-            DEFAULT_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS;
-
-          if (abortDays !== false) {
+          if (config.abortIncompleteMultipartUploadDays) {
             await ensureAbortIncompleteMultipartUploadRule({
-              s3Client: this.getS3Client(),
+              s3Client: this.getS3Client(config),
               bucket: bucketName,
               prefix: config.bucketPrefix,
-              daysAfterInitiation: abortDays,
+              daysAfterInitiation: config.abortIncompleteMultipartUploadDays,
             });
           }
 
           await uploadDirectory({
-            s3Client: this.getS3Client(),
+            s3Client: this.getS3Client(config),
             localDir,
             bucket: bucketName,
             prefix: config.bucketPrefix,
@@ -222,7 +222,7 @@ export class S3FerryCore {
 
         try {
           await deleteDirectory({
-            s3Client: this.getS3Client(),
+            s3Client: this.getS3Client(config),
             bucket: bucketName,
             prefix: config.bucketPrefix,
             progress: bucketProgress,
@@ -233,7 +233,7 @@ export class S3FerryCore {
           checkedBuckets.add(bucketName);
           if (
             await keepsOldVersions({
-              s3Client: this.getS3Client(),
+              s3Client: this.getS3Client(config),
               bucket: bucketName,
             })
           ) {
@@ -269,7 +269,7 @@ export class S3FerryCore {
 
         try {
           await syncDirectoryMetadata({
-            s3Client: this.getS3Client(),
+            s3Client: this.getS3Client(config),
             localDir,
             bucket: bucketName,
             prefix: config.bucketPrefix,
@@ -313,7 +313,7 @@ export class S3FerryCore {
 
         try {
           await updateBucketTags({
-            s3Client: this.getS3Client(),
+            s3Client: this.getS3Client(config),
             bucket: bucketName,
             tagsToUpdate,
           });
@@ -381,10 +381,12 @@ export class S3FerryCore {
   // and a list that is not complete must stop the sync.
   private async prepareLocalFiles(
     buckets: ResolvedBucket[],
+    allBuckets: ResolvedBucket[],
     cache: LocalFilesCache,
   ): Promise<void> {
-    this.rejectConflictingBuilds(buckets);
-    for (const { config } of buckets) {
+    // Also with --bucket, because one build can fill several directories
+    this.rejectConflictingBuilds(allBuckets);
+    for (const { config } of allBuckets) {
       if (config.preCommand) this.runPreCommand(config, config.preCommand);
     }
 
@@ -483,7 +485,7 @@ export class S3FerryCore {
     if (!prepared.canDelete || !config.deleteRemoved) return;
 
     const remoteObjects = await listAllObjects({
-      s3Client: this.getS3Client(),
+      s3Client: this.getS3Client(config),
       bucket: bucketName,
       prefix: config.bucketPrefix,
     });
@@ -506,7 +508,10 @@ export class S3FerryCore {
   }
 
   private async forEachBucket(options: {
-    prepare?: (buckets: ResolvedBucket[]) => Promise<void>;
+    prepare?: (
+      buckets: ResolvedBucket[],
+      allBuckets: ResolvedBucket[],
+    ) => Promise<void>;
     taskMessage: string;
     nullMessage?: string;
     nullLog?: (message: string) => void;
@@ -526,26 +531,29 @@ export class S3FerryCore {
       successMessage,
     } = options;
 
+    const bucket = this.getSelectedBucket(invokedAsCommand);
+    if (!run && this.skipsOffline()) return;
+
     const resolvedBuckets = run?.buckets ?? (await this.resolveBuckets());
     if (!resolvedBuckets) {
       nullLog(nullMessage);
       return;
     }
 
-    const filteredBuckets = this.bucket
-      ? resolvedBuckets.filter((rb) => rb.bucketName === this.bucket)
+    const filteredBuckets = bucket
+      ? resolvedBuckets.filter((rb) => rb.bucketName === bucket)
       : resolvedBuckets;
-    if (this.bucket && filteredBuckets.length === 0) {
+    if (bucket && filteredBuckets.length === 0) {
       const names = new Set(resolvedBuckets.map((rb) => rb.bucketName));
       throw new ConfigValidationError(
-        `bucket '${this.bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
+        `bucket '${bucket}' is not in custom.s3Ferry. Use one of: ${[...names].join(', ')}`,
       );
     }
 
     const taskProgress = this.progress.create({ message: taskMessage });
 
     try {
-      await prepare?.(filteredBuckets);
+      await prepare?.(filteredBuckets, resolvedBuckets);
       // Waits for every entry, so nothing keeps changing a bucket after an error
       const failures: Failures = run?.failures ?? new Map();
       await Promise.all(
@@ -560,6 +568,7 @@ export class S3FerryCore {
           }),
       );
       if (!run) throwFailures(failures);
+      if (failures.size > 0) return;
 
       if (invokedAsCommand) {
         this.log.success(successMessage);
@@ -571,25 +580,62 @@ export class S3FerryCore {
     }
   }
 
+  private getSelectedBucket(invokedAsCommand?: boolean): string | undefined {
+    const { bucket } = this.cliOptions;
+    // Usually an unset variable. Without the filter, every bucket would change.
+    // Not checked in deploy and remove, which have a --bucket of Serverless
+    if (invokedAsCommand && bucket !== undefined && !bucket) {
+      throw new ConfigValidationError(
+        '--bucket is empty. Give it the name of a bucket, or omit it to use every bucket',
+      );
+    }
+    return bucket;
+  }
+
+  // Other values count as offline, because a mistake there changes nothing
   private isOffline(): boolean {
-    return this.offline || !!env[IS_OFFLINE_ENV];
+    return this.offline || !/^(false|0)?$/i.test(env[IS_OFFLINE_ENV] ?? '');
   }
 
   // Also knows the stage of serverless.yml, and the default one
   private getStage(): string {
-    return this.stage ?? this.provider.getStage();
+    return this.cliOptions.stage ?? this.provider.getStage();
   }
 
-  private getS3Client(): S3Client {
-    if (!this._s3Client) {
-      const endpoint = getEndpoint(this.rawConfig);
-      this._s3Client = createS3Client({
-        provider: this.provider,
-        endpoint,
-        offline: this.isOffline(),
-      });
+  // Without a local server, the sync would change the real bucket
+  private skipsOffline(): boolean {
+    if (!this.isOffline() || getEndpoint(this.rawConfig)) return false;
+    this.log.warning(
+      'serverless-s3-ferry does nothing when offline, because custom.s3Ferry.endpoint is not set. Set it to the URL of your local S3 server',
+    );
+    return true;
+  }
+
+  private getS3Client(config: BucketSyncConfig): S3Client {
+    const offline = this.isOffline();
+    // A local server uses a made-up account
+    const expectedBucketOwner = offline
+      ? undefined
+      : config.expectedBucketOwner;
+    const existing = this.s3Clients.get(expectedBucketOwner);
+    if (existing) return existing;
+
+    const endpoint = getEndpoint(this.rawConfig);
+    if (endpoint && !offline && !this.hasWarnedEndpoint) {
+      this.hasWarnedEndpoint = true;
+      this.log.warning(
+        'custom.s3Ferry.endpoint is ignored, because it is only used offline. Syncing with Amazon S3',
+      );
     }
-    return this._s3Client;
+
+    const client = createS3Client({
+      provider: this.provider,
+      endpoint,
+      offline,
+      expectedBucketOwner,
+    });
+    this.s3Clients.set(expectedBucketOwner, client);
+    return client;
   }
 
   private async getBucketName(config: BucketSyncConfig): Promise<string> {

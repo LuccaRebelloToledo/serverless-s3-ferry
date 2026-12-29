@@ -2,7 +2,6 @@ import child_process from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { env } from 'node:process';
 import {
   CloudFormationClient,
   DescribeStacksCommand,
@@ -32,6 +31,7 @@ import {
   mockProgress,
   mockProvider,
   TEST_BUCKET,
+  TEST_ENDPOINT,
   TEST_STACK_NAME,
 } from '@shared/testing';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -102,11 +102,9 @@ describe('ServerlessS3Ferry', () => {
         'after:deploy:deploy',
         'before:remove:remove',
         's3ferry:sync',
-        's3ferry:metadata',
-        's3ferry:tags',
-        's3ferry:bucket:sync',
-        's3ferry:bucket:metadata',
-        's3ferry:bucket:tags',
+        's3ferry:sync:sync',
+        's3ferry:metadata:metadata',
+        's3ferry:tags:tags',
         'before:offline:start',
         'before:offline:start:init',
         'after:offline:start:init',
@@ -140,7 +138,15 @@ describe('ServerlessS3Ferry', () => {
         mockLogging(),
       );
 
-      expect(plugin.commands.s3ferry).toBeDefined();
+      // Serverless refuses options that a command does not declare
+      const { commands, ...s3ferry } = plugin.commands.s3ferry;
+      expect(Object.keys(commands)).toEqual(['sync', 'metadata', 'tags']);
+      for (const command of [s3ferry, ...Object.values(commands)]) {
+        const { options, lifecycleEvents } = command as typeof s3ferry;
+        expect(options.bucket).toMatchObject({ shortcut: 'b', type: 'string' });
+        expect(options.bucket.required).toBeFalsy();
+        expect(lifecycleEvents).toHaveLength(1);
+      }
       expect(plugin.commands.deploy?.options?.nos3ferry).toBeDefined();
       expect(plugin.commands.remove?.options?.nos3ferry).toBeDefined();
     });
@@ -731,7 +737,7 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
-  describe('hook: s3ferry:sync logs success', () => {
+  describe('hook: s3ferry:sync:sync logs success', () => {
     it('logs success when invoked as command', async () => {
       fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
       s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
@@ -747,7 +753,7 @@ describe('ServerlessS3Ferry', () => {
         logging,
       );
 
-      await plugin.hooks['s3ferry:sync']();
+      await plugin.hooks['s3ferry:sync:sync']();
 
       const log = logging.log as unknown as Record<
         string,
@@ -759,7 +765,7 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
-  describe('hook: s3ferry:metadata logs success', () => {
+  describe('hook: s3ferry:metadata:metadata logs success', () => {
     it('logs success when invoked as command', async () => {
       fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
       s3Mock
@@ -784,7 +790,7 @@ describe('ServerlessS3Ferry', () => {
         logging,
       );
 
-      await plugin.hooks['s3ferry:metadata']();
+      await plugin.hooks['s3ferry:metadata:metadata']();
 
       const log = logging.log as unknown as Record<
         string,
@@ -796,30 +802,91 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
-  describe('sls s3ferry, which runs the sync and metadata events', () => {
-    it.each(['s3ferry', 's3ferry:bucket'])(
-      'does not check the metadata again after %s:sync',
-      async (command) => {
-        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-        const plugin = new ServerlessS3Ferry(
-          mockServerless([{ bucketName: TEST_BUCKET, localDir: '.' }], tmpDir),
-          {} as S3FerryOptions,
-          mockLogging(),
-        );
+  describe('--bucket', () => {
+    const config = [
+      { bucketName: TEST_BUCKET, localDir: '.' },
+      { bucketName: 'other', localDir: '.' },
+    ];
+    const HOOKS = ['s3ferry:sync', 's3ferry:sync:sync'];
 
-        await plugin.hooks[`${command}:sync`]();
-        s3Mock.resetHistory();
-        await plugin.hooks[`${command}:metadata`]();
-        expect(s3Mock.calls()).toHaveLength(0);
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+    });
 
-        // Direct calls always run
-        await plugin.syncMetadata();
-        expect(s3Mock.calls()).not.toHaveLength(0);
-      },
-    );
+    // Serverless creates the plugin before it turns `-b` into `bucket`
+    it.each(HOOKS)('%s changes only the bucket given with -b', async (hook) => {
+      const options: Record<string, unknown> = { b: TEST_BUCKET };
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(config, tmpDir),
+        options as unknown as S3FerryOptions,
+        mockLogging(),
+      );
+      options['bucket'] = options['b'];
+
+      await plugin.hooks[hook]();
+
+      expect(
+        s3Mock
+          .calls()
+          .map((call) => (call.args[0].input as { Bucket: string }).Bucket)
+          .filter((bucket) => bucket !== TEST_BUCKET),
+      ).toEqual([]);
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(1);
+    });
+
+    it.each(HOOKS)('%s changes nothing when it is empty', async (hook) => {
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(config, tmpDir),
+        { bucket: '' } as S3FerryOptions,
+        mockLogging(),
+      );
+
+      await expect(plugin.hooks[hook]()).rejects.toThrow('--bucket is empty');
+
+      expect(s3Mock.calls()).toHaveLength(0);
+    });
   });
 
-  describe('hook: s3ferry:tags logs success', () => {
+  describe('hook: s3ferry:sync', () => {
+    it('syncs files and tags of the bucket in --bucket', async () => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(GetBucketTaggingCommand).resolves({ TagSet: [] });
+      s3Mock.on(PutBucketTaggingCommand).resolves({});
+      const logging = mockLogging();
+      const entry = { localDir: '.', bucketTags: { env: 'prod' } };
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(
+          [
+            { ...entry, bucketName: TEST_BUCKET },
+            { ...entry, bucketName: 'other' },
+          ],
+          tmpDir,
+        ),
+        { bucket: TEST_BUCKET } as S3FerryOptions,
+        logging,
+      );
+
+      await plugin.hooks['s3ferry:sync']();
+
+      for (const command of [PutObjectCommand, PutBucketTaggingCommand]) {
+        expect(
+          s3Mock
+            .commandCalls(command as typeof PutObjectCommand)
+            .map((call) => call.args[0].input.Bucket),
+        ).toEqual([TEST_BUCKET]);
+      }
+      expect(logging.log.success).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('hook: s3ferry:tags:tags logs success', () => {
     it('logs success when invoked as command', async () => {
       s3Mock.on(GetBucketTaggingCommand).resolves({ TagSet: [] });
       s3Mock.on(PutBucketTaggingCommand).resolves({});
@@ -840,7 +907,7 @@ describe('ServerlessS3Ferry', () => {
         logging,
       );
 
-      await plugin.hooks['s3ferry:tags']();
+      await plugin.hooks['s3ferry:tags:tags']();
 
       const log = logging.log as unknown as Record<
         string,
@@ -888,7 +955,12 @@ describe('ServerlessS3Ferry', () => {
       const logging = mockLogging();
       const plugin = new ServerlessS3Ferry(
         mockServerless(
-          [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
+          {
+            endpoint: TEST_ENDPOINT,
+            buckets: [
+              { bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false },
+            ],
+          },
           tmpDir,
         ),
         {} as S3FerryOptions,
@@ -913,7 +985,12 @@ describe('ServerlessS3Ferry', () => {
       const logging = mockLogging();
       const plugin = new ServerlessS3Ferry(
         mockServerless(
-          [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
+          {
+            endpoint: TEST_ENDPOINT,
+            buckets: [
+              { bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false },
+            ],
+          },
           tmpDir,
         ),
         {} as S3FerryOptions,
@@ -1018,97 +1095,35 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
-  describe('hooks: s3ferry:bucket:*', () => {
-    it('s3ferry:bucket:sync runs sync', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
-      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-      s3Mock.on(PutObjectCommand).resolves({});
-
-      const logging = mockLogging();
-      const plugin = new ServerlessS3Ferry(
-        mockServerless(
-          [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
-          tmpDir,
-        ),
-        {} as S3FerryOptions,
-        logging,
-      );
-
-      await plugin.hooks['s3ferry:bucket:sync']();
-
-      const log = logging.log as unknown as Record<
-        string,
-        ReturnType<typeof vi.fn>
-      >;
-      expect(log['success']).toHaveBeenCalledWith(
-        expect.stringContaining('Synced files to S3 buckets'),
-      );
-    });
-
-    it('s3ferry:bucket:metadata runs syncMetadata', async () => {
-      fs.writeFileSync(path.join(tmpDir, 'index.html'), '<h1>hello</h1>');
+  // Serverless v4 has its own --bucket for these commands
+  describe('--bucket outside the s3ferry commands', () => {
+    it.each([
+      ['after:deploy:deploy', '', 2],
+      ['before:remove:remove', '', 2],
+      ['after:deploy:deploy', TEST_BUCKET, 1],
+      ['before:remove:remove', TEST_BUCKET, 1],
+    ])('%s with %j changes %i buckets', async (hook, bucket, count) => {
       s3Mock
         .on(ListObjectsV2Command)
-        .resolves({ Contents: [{ Key: 'index.html' }] });
-      s3Mock.on(HeadObjectCommand).resolves({});
-      s3Mock.on(CopyObjectCommand).resolves({});
-
-      const logging = mockLogging();
+        .resolves({ Contents: [{ Key: 'old.txt', ETag: '"old"' }] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      s3Mock.on(DeleteObjectsCommand).resolves({});
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
       const plugin = new ServerlessS3Ferry(
         mockServerless(
           [
-            {
-              bucketName: TEST_BUCKET,
-              localDir: '.',
-              params: [{ '*.html': { CacheControl: 'max-age=300' } }],
-            },
+            { bucketName: TEST_BUCKET, localDir: '.' },
+            { bucketName: 'other', localDir: '.' },
           ],
           tmpDir,
         ),
-        {} as S3FerryOptions,
-        logging,
+        { bucket } as S3FerryOptions,
+        mockLogging(),
       );
 
-      await plugin.hooks['s3ferry:bucket:metadata']();
+      await plugin.hooks[hook]();
 
-      const log = logging.log as unknown as Record<
-        string,
-        ReturnType<typeof vi.fn>
-      >;
-      expect(log['success']).toHaveBeenCalledWith(
-        expect.stringContaining('Synced bucket metadata'),
-      );
-    });
-
-    it('s3ferry:bucket:tags runs syncBucketTags', async () => {
-      s3Mock.on(GetBucketTaggingCommand).resolves({ TagSet: [] });
-      s3Mock.on(PutBucketTaggingCommand).resolves({});
-
-      const logging = mockLogging();
-      const plugin = new ServerlessS3Ferry(
-        mockServerless(
-          [
-            {
-              bucketName: TEST_BUCKET,
-              localDir: '.',
-              bucketTags: { env: 'prod' },
-            },
-          ],
-          tmpDir,
-        ),
-        {} as S3FerryOptions,
-        logging,
-      );
-
-      await plugin.hooks['s3ferry:bucket:tags']();
-
-      const log = logging.log as unknown as Record<
-        string,
-        ReturnType<typeof vi.fn>
-      >;
-      expect(log['success']).toHaveBeenCalledWith(
-        expect.stringContaining('Updated bucket tags'),
-      );
+      expect(s3Mock.commandCalls(DeleteObjectsCommand)).toHaveLength(count);
     });
   });
 
@@ -1147,6 +1162,37 @@ describe('ServerlessS3Ferry', () => {
     });
   });
 
+  describe('custom hooks with nos3ferry and noSync', () => {
+    const run = async (config: RawS3FerryConfig, nos3ferry?: boolean) => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+      s3Mock.on(PutObjectCommand).resolves({});
+      const plugin = new ServerlessS3Ferry(
+        mockServerless(
+          {
+            buckets: [{ bucketName: TEST_BUCKET, localDir: '.' }],
+            hooks: ['after:deploy:finalize'],
+            ...config,
+          },
+          tmpDir,
+        ),
+        { nos3ferry } as S3FerryOptions,
+        mockLogging(),
+      );
+      await plugin.hooks['after:deploy:finalize']();
+      return s3Mock.commandCalls(PutObjectCommand).length;
+    };
+
+    it('does nothing with --nos3ferry', async () => {
+      expect(await run({}, true)).toBe(0);
+    });
+
+    // noSync replaces the default hooks with these
+    it('still syncs with noSync', async () => {
+      expect(await run({ noSync: true })).toBe(1);
+    });
+  });
+
   describe('offline hooks with nos3ferry', () => {
     it('after:offline:start:init skips when nos3ferry is true', async () => {
       const plugin = new ServerlessS3Ferry(
@@ -1180,36 +1226,66 @@ describe('ServerlessS3Ferry', () => {
   });
 
   describe('offline', () => {
-    it('sync works when IS_OFFLINE env var is set', async () => {
-      const original = env['IS_OFFLINE'];
-      env['IS_OFFLINE'] = 'true';
+    const LOCAL = { bucketName: TEST_BUCKET, localDir: '.' };
 
-      try {
-        fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+    beforeEach(() => {
+      fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'data');
+      s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
+      s3Mock.on(PutObjectCommand).resolves({});
+    });
 
-        s3Mock.on(ListObjectsV2Command).resolves({ Contents: [] });
-        s3Mock.on(PutObjectCommand).resolves({});
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
 
+    it.each([
+      ['true', 0],
+      ['TRUE', 0],
+      ['1', 0],
+      ['yes', 0],
+      ['false', 1],
+      ['FALSE', 1],
+      ['0', 1],
+      ['', 1],
+    ])(
+      'IS_OFFLINE=%j without an endpoint uploads %i files',
+      async (value, uploads) => {
+        vi.stubEnv('IS_OFFLINE', value);
         const plugin = new ServerlessS3Ferry(
-          mockServerless(
-            [{ bucketName: TEST_BUCKET, localDir: '.', deleteRemoved: false }],
-            tmpDir,
-          ),
+          mockServerless([LOCAL], tmpDir),
           {} as S3FerryOptions,
           mockLogging(),
         );
 
-        await plugin.sync();
+        await plugin.hooks['after:deploy:deploy']();
 
-        const putCalls = s3Mock.commandCalls(PutObjectCommand);
-        expect(putCalls).toHaveLength(1);
-      } finally {
-        if (original === undefined) {
-          delete env['IS_OFFLINE'];
-        } else {
-          env['IS_OFFLINE'] = original;
-        }
-      }
+        expect(s3Mock.commandCalls(PutObjectCommand)).toHaveLength(uploads);
+      },
+    );
+
+    // A custom hook replaces the one that turns the offline mode on
+    it.each([
+      'before:offline:start',
+      'before:offline:start:init',
+      'initialize',
+    ])('the custom hook %s does not reach the real bucket', async (hook) => {
+      const serverless = mockServerless(
+        { buckets: [LOCAL], hooks: [hook] },
+        tmpDir,
+      );
+      const plugin = new ServerlessS3Ferry(
+        serverless,
+        {} as S3FerryOptions,
+        mockLogging(),
+      );
+      Object.assign(serverless, {
+        processedInput: { commands: ['offline', 'start'], options: {} },
+      });
+
+      await plugin.hooks[hook]();
+      await plugin.hooks['after:offline:start:init']();
+
+      expect(s3Mock.calls()).toHaveLength(0);
     });
   });
 });

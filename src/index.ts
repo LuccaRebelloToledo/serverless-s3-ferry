@@ -13,6 +13,11 @@ import {
   TRUE_STRING,
 } from '@shared';
 
+// Not typed in @types/serverless. Set after the plugins are created
+type WithProcessedInput = Serverless & {
+  processedInput?: { commands: string[] };
+};
+
 class ServerlessS3Ferry implements Plugin {
   private readonly core: S3FerryCore;
 
@@ -37,27 +42,39 @@ class ServerlessS3Ferry implements Plugin {
       servicePath,
       log: logging.log,
       progress: logging.progress,
-      bucket: options.bucket,
-      stage: options.stage,
+      cliOptions: options,
       offline,
     });
 
+    // Serverless refuses options that the command itself does not declare
+    const bucketOption = {
+      bucket: {
+        usage: 'Only the entries of this bucket (e.g. "-b my-bucket")',
+        shortcut: 'b',
+        type: 'string',
+      },
+    } satisfies Plugin.Commands[string]['options'];
+
     this.commands = {
       s3ferry: {
-        usage: 'Sync directories and S3 prefixes',
-        lifecycleEvents: ['sync', 'metadata', 'tags'],
+        usage: 'Sync files and bucket tags',
+        lifecycleEvents: ['sync'],
+        options: bucketOption,
         commands: {
-          bucket: {
-            options: {
-              bucket: {
-                usage:
-                  'Specify the bucket you want to deploy (e.g. "-b myBucket1")',
-                required: true,
-                shortcut: 'b',
-                type: 'string',
-              },
-            },
-            lifecycleEvents: ['sync', 'metadata', 'tags'],
+          sync: {
+            usage: 'Sync files, without the bucket tags',
+            lifecycleEvents: ['sync'],
+            options: bucketOption,
+          },
+          metadata: {
+            usage: 'Update the options of files that are in the bucket',
+            lifecycleEvents: ['metadata'],
+            options: bucketOption,
+          },
+          tags: {
+            usage: 'Update the bucket tags',
+            lifecycleEvents: ['tags'],
+            options: bucketOption,
           },
         },
       },
@@ -102,19 +119,19 @@ class ServerlessS3Ferry implements Plugin {
     const isSyncDisabled = () =>
       getNoSync({ rawConfig, optionNoSync: options.nos3ferry });
     const customHooks = getCustomHooks(rawConfig);
+    // Not disabled by noSync, which is used to replace the default hooks
+    const runCustomHook = async () => {
+      if (options.nos3ferry) return;
+      // This hook can replace, or run before, the one that calls setOffline
+      const { processedInput } = serverless as WithProcessedInput;
+      if (processedInput?.commands[0] === 'offline') {
+        this.core.setOffline();
+      }
+      await this.core.performFullSync();
+    };
     const customHookEntries = Object.fromEntries(
-      customHooks.map((hook) => [hook, () => this.core.performFullSync()]),
+      customHooks.map((hook) => [hook, runCustomHook]),
     );
-
-    // `sls s3ferry` runs both events, and the sync already updates the metadata
-    let hasSynced = false;
-    const runSync = async () => {
-      await this.core.sync(true);
-      hasSynced = true;
-    };
-    const runMetadata = async () => {
-      if (!hasSynced) await this.core.syncMetadata(true);
-    };
 
     this.hooks = {
       'after:deploy:deploy': async () => {
@@ -139,14 +156,17 @@ class ServerlessS3Ferry implements Plugin {
         if (isSyncDisabled()) return;
         await this.core.clear();
       },
-      's3ferry:sync': runSync,
-      's3ferry:metadata': runMetadata,
-      's3ferry:tags': async () => {
-        await this.core.syncBucketTags(true);
+      // `sls s3ferry`. The others are its subcommands, as in `sls s3ferry sync`
+      's3ferry:sync': async () => {
+        await this.core.performFullSync(true);
       },
-      's3ferry:bucket:sync': runSync,
-      's3ferry:bucket:metadata': runMetadata,
-      's3ferry:bucket:tags': async () => {
+      's3ferry:sync:sync': async () => {
+        await this.core.sync(true);
+      },
+      's3ferry:metadata:metadata': async () => {
+        await this.core.syncMetadata(true);
+      },
+      's3ferry:tags:tags': async () => {
         await this.core.syncBucketTags(true);
       },
       ...customHookEntries,

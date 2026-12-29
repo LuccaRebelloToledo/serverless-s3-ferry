@@ -91,6 +91,14 @@ function parseAcl(name: string, value: unknown): ObjectCannedACL | undefined {
   );
 }
 
+function parseAccountId(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value === 'string' && /^\d{12}$/.test(value)) return value;
+  throw new ConfigValidationError(
+    'Invalid custom.s3Ferry: expectedBucketOwner must be an AWS account ID of 12 digits, in quotes',
+  );
+}
+
 function isMap(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -282,6 +290,7 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     partSize: raw.partSize,
     queueSize: raw.queueSize,
     abortIncompleteMultipartUploadDays: raw.abortIncompleteMultipartUploadDays,
+    expectedBucketOwner: parseAccountId(raw.expectedBucketOwner),
   };
 }
 
