@@ -9,7 +9,7 @@ Before you update:
 1. Use Node.js 24 or later, also in CI.
 2. In scripts and CI, replace `sls s3ferry bucket -b <name>` with `sls s3ferry -b <name>`.
 3. If a `bucketPrefix` has no `/` at the end, read [its section](#bucketprefix-is-always-a-folder). The files move to a folder.
-4. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public.
+4. If you ever removed `acl: public-read`, set `acl: private`. The old files can still be public. Skip this if the bucket has ACLs disabled, because then the old ACLs have no effect and S3 can refuse new ones.
 5. Look for `ACL` in `params`. It was ignored, and now it is applied.
 6. If your site needs `.env*`, `.npmrc`, `.git`, `.aws/`, `.ssh/` or `.DS_Store` files, allow them with `exclude`. They are no longer uploaded.
 7. If your build creates links to other folders, add those folders to `allowedLinkTargets`.
@@ -47,7 +47,7 @@ Other prefixes that end with `/` keep working. If yours has no `/` at the end:
 
 ## `enabled: false` turns everything off
 
-A disabled entry no longer updates bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack.
+A disabled entry no longer updates bucket tags, and its other options are not checked. Its `bucketNameKey` is only looked up to keep its folder, and it can be missing from the stack. In that case the plugin warns that the folder is not protected from other entries.
 
 ## `preCommand`
 
@@ -103,6 +103,7 @@ The default `private` is gone. S3 already makes files private, and refuses most 
 - When several patterns match a file, their options are merged. The metadata step used to keep only the last one.
 - An item with several patterns applies each one. Before, every option went to the first pattern.
 - `params` with the wrong format, option names that start in lower case, such as `acl`, and `OnlyForStage` without a value are errors.
+- A pattern with an empty folder name, such as `img//*.jpg`, is an error. It usually comes from an empty variable.
 - Patterns that match no file are reported.
 
 ## Options are updated only when they change
@@ -111,12 +112,15 @@ Files with `params` used to be copied on every deploy, and changes to `acl` did 
 
 - In the first deploy, files with options from `acl` or `params` are updated once. With `defaultContentType`, so are the files with an unknown extension.
 - 2.x did not record the options it used, so options that you removed before or during the update stay in the files. **If you ever removed `acl: public-read`, the files that did not change since then are still public.** Set `acl: private` to fix the ones that are in `localDir` in one deploy. Archived files (Glacier) keep their ACL until you restore them and sync again, so sync right after the restore.
-- `s3:GetObject` is now used for every unchanged file. Without it, files are uploaded again on every deploy, with a warning.
+- `s3:GetObject` is now used for every file that is already in the bucket. Without it, files that have options or were uploaded in parts are uploaded again on every deploy, which removes tags that are not in `Tagging`. A warning tells you when this happens.
+- In buckets with KMS encryption, unchanged files are no longer uploaded on every deploy. Files that 2.x uploaded are recognized too. Changing their options needs `kms:Decrypt` on the key.
 - Files with spaces or accents in their names are now updated. Before, this step failed or created a second file with an encoded name.
 
 ## `OnlyForStage` uses the stage of the service
 
 Without `--stage`, it now uses `provider.stage` or the default, `dev`. Before, these files were not uploaded.
+
+A file that `OnlyForStage` reserves for another stage is no longer deleted when your build does not have it.
 
 ## Commands
 
@@ -137,4 +141,4 @@ Without `endpoint`, `sls offline start` used to sync with the real bucket. Now i
 
 ## The lifecycle rule is optional
 
-The plugin no longer adds a lifecycle rule to every bucket. To keep it, set `abortIncompleteMultipartUploadDays: 7`. Rules that 2.x added stay in the bucket, with the ID `s3-ferry-abort-incomplete-multipart`. Delete the rule yourself if you don't want it.
+The plugin no longer adds a lifecycle rule to every bucket. To keep it, set `abortIncompleteMultipartUploadDays: 7`. Entries in the same bucket now have one rule each, instead of replacing the rule of the others. Rules that 2.x added stay in the bucket, with the ID `s3-ferry-abort-incomplete-multipart`. Delete the rule yourself if you don't want it.

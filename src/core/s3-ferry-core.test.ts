@@ -26,6 +26,7 @@ import {
   type RawBucketConfig,
   type RawS3FerryConfig,
   S3FerryError,
+  type Tag,
 } from '@shared';
 import {
   mockAwsIam,
@@ -78,6 +79,7 @@ describe('S3FerryCore', () => {
     s3Mock.reset();
     s3Mock.on(GetBucketLifecycleConfigurationCommand).resolves({ Rules: [] });
     s3Mock.on(PutBucketLifecycleConfigurationCommand).resolves({});
+    s3Mock.on(HeadObjectCommand).resolves({});
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 's3ferry-core-test-'));
   });
 
@@ -897,6 +899,22 @@ describe('S3FerryCore', () => {
       );
     });
 
+    it('accepts an empty localDir when the bucket only has files of another stage', async () => {
+      s3Mock
+        .on(ListObjectsV2Command)
+        .resolves({ Contents: [{ Key: 'config.prod.json', ETag: '"old"' }] });
+
+      await createCore([
+        {
+          bucketName: TEST_BUCKET,
+          localDir: '.',
+          params: [{ '*.prod.json': { OnlyForStage: 'prod' } }],
+        },
+      ]).sync();
+
+      expect(deletedKeys()).toEqual([]);
+    });
+
     it('accepts an empty localDir when the bucket only has the folder itself', async () => {
       s3Mock
         .on(ListObjectsV2Command)
@@ -1415,6 +1433,32 @@ describe('S3FerryCore', () => {
       await expect(core.performFullSync(true)).rejects.toThrow('AccessDenied');
 
       expect(log.success).not.toHaveBeenCalled();
+    });
+
+    // S3 replaces the whole list, so two updates at once would lose tags
+    it('updates the tags of one bucket one entry at a time', async () => {
+      let tags: Tag[] = [];
+      s3Mock.on(GetBucketTaggingCommand).callsFake(async () => {
+        const TagSet = tags;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { TagSet };
+      });
+      s3Mock.on(PutBucketTaggingCommand).callsFake(async (input) => {
+        if (input.Tagging.TagSet.some(({ Key }: Tag) => Key === 'bad')) {
+          throw new Error('InvalidTag');
+        }
+        tags = input.Tagging.TagSet;
+      });
+
+      await expect(
+        setup([
+          { ...SITE, bucketTags: { a: '1' } },
+          { ...SITE, bucketPrefix: 'bad', bucketTags: { bad: '1' } },
+          { ...DOCS, bucketTags: { b: '1' } },
+        ]).core.syncBucketTags(),
+      ).rejects.toThrow('InvalidTag');
+
+      expect(tags.map(({ Key }) => Key)).toEqual(['a', 'b']);
     });
 
     it('reports failures of different steps together', async () => {

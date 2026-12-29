@@ -118,6 +118,10 @@ function parseParams(value: unknown): ParamMatcher[] {
       "Invalid custom.s3Ferry: params must be a list of patterns with their options, as in - '*.js': { CacheControl: no-cache }",
     );
   }
+  rejectEmptyFolders(
+    'params',
+    rules.map(([glob]) => glob),
+  );
   return rules.map(([glob, params]) => ({
     glob,
     params: parseObjectParams((params ?? {}) as ObjectParams),
@@ -184,6 +188,25 @@ function parseMetadata(value: unknown): Record<string, string> {
     }
   }
   return metadata;
+}
+
+// Usually an empty variable, as in `/${param:folder, ''}/`. The pattern would
+// match nothing, or everything
+function rejectEmptyFolders(name: string, patterns: string[]): void {
+  for (const pattern of patterns) {
+    const path = pattern.replace(/^!/, '').replace(/^\.?\//, '');
+    if (path === '' || /^\.?\/|\/\.?\//.test(path)) {
+      throw new ConfigValidationError(
+        `Invalid custom.s3Ferry: the pattern '${pattern}' in ${name} has an empty folder name. Check for an empty variable`,
+      );
+    }
+  }
+}
+
+function parseExclude(value: unknown): string[] {
+  const patterns = parseTextList('exclude', value);
+  rejectEmptyFolders('exclude', patterns);
+  return patterns;
 }
 
 export function isBucketEnabled(raw: RawBucketConfig): boolean {
@@ -275,7 +298,7 @@ export function parseBucketConfig(raw: RawBucketConfig): BucketSyncConfig {
     bucketPrefix: parsePrefix(raw.bucketPrefix),
     acl: parseAcl('acl', raw.acl),
     enabled: isBucketEnabled(raw),
-    exclude: parseTextList('exclude', raw.exclude),
+    exclude: parseExclude(raw.exclude),
     allowedLinkTargets: parseTextList(
       'allowedLinkTargets',
       raw.allowedLinkTargets,

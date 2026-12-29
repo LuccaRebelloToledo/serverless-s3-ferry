@@ -4,6 +4,7 @@ import { env } from 'node:process';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { resolveStackOutput } from '@core/aws/cloudformation';
 import {
+  createObjectOptionsResolver,
   createS3Client,
   deleteDirectory,
   ensureAbortIncompleteMultipartUploadRule,
@@ -93,6 +94,7 @@ export class S3FerryCore {
   // By expectedBucketOwner
   private readonly s3Clients = new Map<string | undefined, S3Client>();
   private hasWarnedEndpoint = false;
+  private readonly bucketUpdates = new Map<string, Promise<void>>();
 
   constructor(options: S3FerryCoreOptions) {
     this.provider = options.provider;
@@ -154,12 +156,16 @@ export class S3FerryCore {
           // Apply lifecycle rule before upload so incomplete multipart uploads
           // are cleaned up even if the upload fails partway through
           if (config.abortIncompleteMultipartUploadDays) {
-            await ensureAbortIncompleteMultipartUploadRule({
-              s3Client: this.getS3Client(config),
-              bucket: bucketName,
-              prefix: config.bucketPrefix,
-              daysAfterInitiation: config.abortIncompleteMultipartUploadDays,
-            });
+            const daysAfterInitiation =
+              config.abortIncompleteMultipartUploadDays;
+            await this.updateBucket(bucketName, () =>
+              ensureAbortIncompleteMultipartUploadRule({
+                s3Client: this.getS3Client(config),
+                bucket: bucketName,
+                prefix: config.bucketPrefix,
+                daysAfterInitiation,
+              }),
+            );
           }
 
           await uploadDirectory({
@@ -312,11 +318,13 @@ export class S3FerryCore {
         });
 
         try {
-          await updateBucketTags({
-            s3Client: this.getS3Client(config),
-            bucket: bucketName,
-            tagsToUpdate,
-          });
+          await this.updateBucket(bucketName, () =>
+            updateBucketTags({
+              s3Client: this.getS3Client(config),
+              bucket: bucketName,
+              tagsToUpdate,
+            }),
+          );
         } finally {
           bucketProgress.remove();
         }
@@ -489,13 +497,19 @@ export class S3FerryCore {
       bucket: bucketName,
       prefix: config.bucketPrefix,
     });
+    const resolver = createObjectOptionsResolver({
+      params: config.params,
+      stage: this.getStage(),
+    });
     const hasFilesToLose = remoteObjects.some(({ Key }) => {
       const relativePath = Key.slice(config.bucketPrefix.length);
       // The S3 console creates an object for the folder itself
       return (
         relativePath !== '' &&
         !prepared.isExcluded(relativePath) &&
-        !isKeptForOthers(resolved, relativePath)
+        !isKeptForOthers(resolved, relativePath) &&
+        // Null when the file belongs to another stage
+        resolver.resolve(relativePath) !== null
       );
     });
     if (!hasFilesToLose) return;
@@ -595,6 +609,18 @@ export class S3FerryCore {
   // Other values count as offline, because a mistake there changes nothing
   private isOffline(): boolean {
     return this.offline || !/^(false|0)?$/i.test(env[IS_OFFLINE_ENV] ?? '');
+  }
+
+  // Tags and lifecycle rules are read, changed and written as a whole, so two
+  // entries at the same time would undo each other
+  private updateBucket(
+    bucketName: string,
+    update: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.bucketUpdates.get(bucketName) ?? Promise.resolve();
+    const current = previous.then(update, update);
+    this.bucketUpdates.set(bucketName, current);
+    return current;
   }
 
   // Also knows the stage of serverless.yml, and the default one

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createExcludeMatcher } from './exclude';
+import { createExcludeMatcher, createOutsideExcludeMatcher } from './exclude';
 
 describe('createExcludeMatcher', () => {
   it.each([
@@ -37,6 +37,10 @@ describe('createExcludeMatcher', () => {
     ['drafts/', 'drafts', false],
     ['/drafts', 'drafts/post.html', true],
     ['/drafts', 'blog/drafts/post.html', false],
+    ['./drafts/', 'drafts/post.html', true],
+    ['./drafts/', 'blog/drafts/post.html', false],
+    ['./*.md', 'post.md', true],
+    ['../drafts', 'drafts/post.html', false],
     ['blog/*.md', 'blog/post.md', true],
     ['blog/*.md', 'old/blog/post.md', false],
     ['blog/**', 'blog/a/b.html', true],
@@ -48,6 +52,20 @@ describe('createExcludeMatcher', () => {
     ['{a,b}.txt', 'a.txt', false],
   ])('applies the pattern %s to %s', (pattern, file, expected) => {
     expect(createExcludeMatcher([pattern])(file)).toBe(expected);
+  });
+
+  it('allows files again with a pattern that starts with ./', () => {
+    const isExcluded = createExcludeMatcher(['*.txt', '!./a.txt']);
+
+    expect(isExcluded('a.txt')).toBe(false);
+    expect(isExcluded('b/a.txt')).toBe(true);
+  });
+
+  it('applies ./**/ in the folders of allowedLinkTargets, but not ./', () => {
+    const isExcluded = createOutsideExcludeMatcher(['./**/private/*', './ui']);
+
+    expect(isExcluded('a/private/b.txt')).toBe(true);
+    expect(isExcluded('ui/b.txt')).toBe(false);
   });
 
   it('matches accented names stored in either Unicode form', () => {

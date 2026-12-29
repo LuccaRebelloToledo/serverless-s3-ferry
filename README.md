@@ -12,12 +12,7 @@ Built on AWS SDK v3 and actively maintained, it replaces the archived [`serverle
 
 ## Background
 
-This plugin was independently developed to provide S3 sync
-capabilities for the Serverless Framework after the original
-[`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync)
-project was archived and is no longer maintained.
-
-This implementation does not reuse any code from the original project.
+This plugin is inspired by the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync), by k1LoW. It is not a fork. The first version adapted parts of that project, and the code has since been rewritten in TypeScript for AWS SDK v3.
 
 ## Features
 
@@ -98,7 +93,7 @@ custom:
       localDir: path/to/another
 
     # ... but can also reference it from the output of another stack,
-    # see https://www.serverless.com/framework/docs/providers/aws/guide/variables#reference-cloudformation-outputs
+    # see https://www.serverless.com/framework/docs/guides/variables/aws/cf-stack
     - bucketName: ${cf:another-cf-stack-name.ExternalBucketOutputKey}
       localDir: path
 
@@ -171,10 +166,11 @@ To use this plugin, your AWS credentials must have the following permissions:
 
 ### S3 Permissions
 - `s3:PutObject` (also covers multipart upload operations: create, upload part, complete)
-- `s3:GetObject` (to check and update the options of files that did not change)
+- `s3:GetObject` (to compare files, and to check and update their options)
 - `s3:PutObjectAcl` (if `acl` or `ACL` is used)
 - `s3:GetObjectTagging` and `s3:PutObjectTagging` (if the files have tags)
 - `s3:ListBucket`
+- `kms:GenerateDataKey` and `kms:Decrypt` on the key (if the bucket uses KMS encryption)
 - `s3:DeleteObject` (if `deleteRemoved` is true)
 - `s3:GetBucketVersioning` (optional, to warn about old versions on `sls remove`)
 - `s3:AbortMultipartUpload` (for cleanup of failed multipart uploads)
@@ -280,7 +276,7 @@ Files larger than `partSize` (default 16 MB) are uploaded in parts by `@aws-sdk/
 - Concurrent part uploads for improved throughput
 - Automatic cleanup of incomplete uploads on failure (`leavePartsOnError: false`)
 
-If the process is killed during an upload, its parts stay in the bucket, and S3 charges for them. Set `abortIncompleteMultipartUploadDays` to delete them with a lifecycle rule. If your bucket belongs to a stack, prefer to declare the rule in its `LifecycleConfiguration`, because CloudFormation can remove rules that are not in the template.
+If the process is killed during an upload, its parts stay in the bucket, and S3 charges for them. Set `abortIncompleteMultipartUploadDays` to delete them with a lifecycle rule. If your bucket belongs to a stack, prefer to declare the rule in its `LifecycleConfiguration`, because CloudFormation can remove rules that are not in the template. The plugin never deletes a rule: if you change `bucketPrefix`, delete the rule of the old prefix yourself.
 
 ```yaml
 custom:
@@ -319,7 +315,7 @@ exclude:
   - '!.env.example'
 ```
 
-The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
+The patterns follow the rules of `.gitignore`. As in Git, a file can't be allowed again while its folder is excluded. The built-in list ignores letter case; your patterns don't. A pattern with an empty folder name, such as `/drafts//`, is an error, because it usually comes from an empty variable. Braces have no special meaning, so write `*.pem` and `*.key` instead of `*.{pem,key}`.
 
 A file reached through a link is left out if its path in `localDir` or its real path matches, so renaming a secret with a link does not publish it. The plugin warns about these files. In the folders of `allowedLinkTargets`, the real path is only compared with patterns that match in any folder, such as `*.pem`, `private/` or `**/private/*`. A pattern with a fixed path, such as `/ui/private/`, only describes `localDir`. The comparison starts inside the allowed folder, so its own name never matches.
 
@@ -339,7 +335,7 @@ Each entry manages only its own folder:
 
 The first entry does not delete, update or upload anything under `docs/`. If `site/docs` exists, the plugin warns that it was not uploaded. The folder of a disabled entry is not deleted either, unless an enabled entry has the same folder. With `bucketNameKey`, this needs the `cloudformation:DescribeStacks` permission, and the key must still be in the outputs of the stack.
 
-Two entries can have the same folder only if both have `deleteRemoved: false`.
+Two entries can have the same folder only if both have `deleteRemoved: false`. Don't upload the same file from both with different options, because each deploy would switch between them.
 
 ### Symbolic links
 
@@ -370,11 +366,12 @@ params:
 ```
 
 - A pattern without a slash matches in any folder. With a slash at the start or in the middle, it starts at `localDir`.
-- A slash at the end, as in `private/`, matches everything in the folder.
+- A slash at the end, as in `private/`, matches everything in the folder. `private/*` does not include its subfolders, unlike in `exclude`.
+- For files reached through a link, the pattern is compared with the path in `localDir`, not with the real one.
 - When several patterns match a file, their options are merged and the last one wins.
 - These options win over `acl`, `defaultContentType` and the detected content type.
 
-The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each unchanged file. Removing `Tagging` or `StorageClass` keeps what the objects already have.
+The plugin stores a summary of the options in the metadata of the object (`s3-ferry-config`). When you change or remove an option, the next sync updates the files that have the old one, even if their content is the same. For this, it sends one `HeadObject` request for each file that is already in the bucket. Removing `Tagging` or `StorageClass` keeps what the objects already have.
 
 Only files in `localDir` are updated. With `deleteRemoved: false`, older files in the bucket keep their options, including a public ACL. S3 can't copy archived files, so they keep their options until you restore them, and the plugin warns about them. Files larger than 5 GiB are uploaded again, which removes tags that are not in `Tagging`.
 
@@ -398,7 +395,7 @@ params:
       OnlyForStage: production
 ```
 
-If the file of another stage is already in the bucket, the plugin keeps it and warns about it.
+If the file of another stage is already in the bucket, a deploy keeps it and warns about it, even when `localDir` does not have it. `sls remove` deletes it.
 
 > **Note:** `OnlyForStage` is a special parameter handled by the plugin and is not sent to S3 as an object property.
 

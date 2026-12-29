@@ -430,6 +430,36 @@ describe('acl and params', () => {
     },
   );
 
+  // It would match nothing, or everything
+  it.each([
+    '//',
+    '/',
+    './',
+    './/drafts/',
+    '/drafts//',
+    'blog//*.md',
+    'blog/./*.md',
+    '././a',
+    '',
+  ])('rejects the pattern %j, usually an empty variable', (pattern) => {
+    const message = 'has an empty folder name';
+
+    expect(() => parse({ params: [{ [pattern]: {} }] })).toThrow(
+      pattern ? message : 'params must be a list',
+    );
+    expect(() => parse({ exclude: [`!${pattern}`] })).toThrow(message);
+    if (pattern) expect(() => parse({ exclude: [pattern] })).toThrow(message);
+  });
+
+  it.each(['./a', '/a/', 'a/**/b', '**/a', '../a', 'a./b', '.a/b', '*'])(
+    'accepts the pattern %j',
+    (pattern) => {
+      const config = { params: [{ [pattern]: {} }], exclude: [`!${pattern}`] };
+
+      expect(() => parse(config)).not.toThrow();
+    },
+  );
+
   it('stores Metadata the way S3 returns it', () => {
     const Metadata = { Owner: 'web', Version: 2 };
 

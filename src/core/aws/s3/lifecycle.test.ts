@@ -217,4 +217,63 @@ describe('ensureAbortIncompleteMultipartUploadRule', () => {
     const rules = putCall.args[0].input.LifecycleConfiguration?.Rules ?? [];
     expect(rules[0]?.Filter?.Prefix).toBe('');
   });
+
+  describe('several entries in one bucket', () => {
+    const rule = (ID: string, Prefix: string, days = 7) => ({
+      ID,
+      Status: 'Enabled' as const,
+      Filter: { Prefix },
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: days },
+    });
+
+    async function add(Rules: ReturnType<typeof rule>[], prefix: string) {
+      s3Mock
+        .on(GetBucketLifecycleConfigurationCommand)
+        .resolves({ Rules: structuredClone(Rules) });
+      s3Mock.on(PutBucketLifecycleConfigurationCommand).resolves({});
+      await ensureAbortIncompleteMultipartUploadRule({
+        s3Client: createTestS3Client(),
+        bucket: TEST_BUCKET,
+        prefix,
+        daysAfterInitiation: 3,
+      });
+      return s3Mock.commandCalls(PutBucketLifecycleConfigurationCommand)[0]
+        ?.args[0].input.LifecycleConfiguration?.Rules;
+    }
+
+    it('adds a rule with another ID for another prefix', async () => {
+      const first = rule(S3_FERRY_LIFECYCLE_RULE_ID, 'docs/');
+
+      const rules = await add([first], 'assets/');
+
+      expect(rules).toHaveLength(2);
+      expect(rules?.[0]).toEqual(first);
+      expect(rules?.[1]?.Filter?.Prefix).toBe('assets/');
+      expect(rules?.[1]?.ID).toMatch(
+        new RegExp(`^${S3_FERRY_LIFECYCLE_RULE_ID}-[0-9a-f]{8}$`),
+      );
+    });
+
+    it('updates the rule that has the same prefix', async () => {
+      const first = rule(S3_FERRY_LIFECYCLE_RULE_ID, 'docs/');
+      const second = rule(`${S3_FERRY_LIFECYCLE_RULE_ID}-0a1b2c3d`, 'assets/');
+
+      expect(await add([first, second], 'assets/')).toEqual([
+        first,
+        {
+          ...second,
+          AbortIncompleteMultipartUpload: { DaysAfterInitiation: 3 },
+        },
+      ]);
+    });
+
+    it('never changes a rule of someone else with the same prefix', async () => {
+      const other = rule('team-rule', 'assets/', 30);
+
+      expect(await add([other], 'assets/')).toEqual([
+        other,
+        rule(S3_FERRY_LIFECYCLE_RULE_ID, 'assets/', 3),
+      ]);
+    });
+  });
 });

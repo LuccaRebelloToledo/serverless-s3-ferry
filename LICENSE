@@ -2,6 +2,9 @@ MIT License
 
 Copyright (c) 2026 Lucca Toledo
 
+Portions of earlier versions were adapted from serverless-s3-sync, by k1LoW
+(https://github.com/k1LoW/serverless-s3-sync), MIT License.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
