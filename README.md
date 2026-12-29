@@ -12,12 +12,7 @@ Built on AWS SDK v3 and actively maintained, it replaces the archived [`serverle
 
 ## Background
 
-This plugin was independently developed to provide S3 sync
-capabilities for the Serverless Framework after the original
-[`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync)
-project was archived and is no longer maintained.
-
-This implementation does not reuse any code from the original project.
+This plugin is inspired by the archived [`serverless-s3-sync`](https://github.com/k1LoW/serverless-s3-sync), by k1LoW. It is not a fork. The first version adapted parts of that project, and the code has since been rewritten in TypeScript for AWS SDK v3.
 
 ## Features
 
